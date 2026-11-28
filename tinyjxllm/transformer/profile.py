@@ -8,7 +8,7 @@ import jax
 import numpy as np
 from optim import clip_grads, get_optim_by_name, global_norm
 from tensorboardX import SummaryWriter
-from transformer import TransformerLM, cross_entropy_loss, memory_analysis
+from transformer import TransformerLM, cross_entropy_loss, cost_memory_analysis
 
 ACT_FUN = {
     "silu": jax.nn.silu,
@@ -90,7 +90,7 @@ if __name__ == "__main__":
         return model, optim_state, (loss, grad_norm)
 
     # memory analysis
-    memory_analysis(train_step, (model, optim_state, x, y))
+    cost_memory_analysis(train_step, (model, optim_state, x, y))
     # compile
     for _ in range(3):
         model, optim_state, out = train_step(model, optim_state, x, y)

@@ -1,3 +1,7 @@
+import os  # noqa: I001
+
+# os.environ["XLA_FLAGS"] = os.environ.get("XLA_FLAGS", "") + " --xla_gpu_enable_command_buffer="
+# os.environ["XLA_CLIENT_MEM_FRACTION"] = "0.92"
 import argparse
 import time
 from datetime import datetime
@@ -8,7 +12,7 @@ import numpy as np
 from checkpoint import save_checkpoint
 from logger import Logger
 from optim import clip_grads, cosine_annealing, get_optim_by_name, global_norm
-from transformer import TransformerLM, count_params, cross_entropy_loss
+from transformer import TransformerLM, cost_memory_analysis, count_params, cross_entropy_loss
 
 from data import data_loading, iterate_eval_data
 
@@ -72,13 +76,18 @@ def train(args):
     @jax.jit(donate_argnums=(0, 1))
     # TODO I should test the real benefits of donate_argnums with large nets
     def train_step(model, optim_state, x, y):
-        loss, grads = jax.value_and_grad(loss_fn)(model, x, y)
+        # TODO no need to scope train_step, jitted functions are already "scoped"
+        # with jax.named_scope("train_step"):
+        with jax.named_scope("forward_backward"):
+            loss, grads = jax.value_and_grad(loss_fn)(model, x, y)
         grad_norm = global_norm(grads)
         if args.clip_grads > 0:
             grads = clip_grads(grads, args.clip_grads, eps=args.optim_eps, norm=grad_norm)
-        model, optim_state = optim_update(model=model, grad=grads, state=optim_state)
+        with jax.named_scope("update"):
+            model, optim_state = optim_update(model=model, grad=grads, state=optim_state)
         return model, optim_state, (loss, grad_norm)
 
+    @partial(jax.profiler.annotate_function, name="evaluate_step")
     def evaluate_step(model, val_data):
         total, count = 0.0, 0
         for x, y in iterate_eval_data(val_data, args.batch_size, args.context_length):
@@ -86,46 +95,71 @@ def train(args):
             count += x.size
         return float(total) / count
 
+    tracing = False
+    if args.profile:
+        profile_end = args.profile_start + args.profile_iterations - 1
+        options = jax.profiler.ProfileOptions()
+        options.advanced_configuration = {
+            "gpu_enable_cupti_activity_graph_trace": True,
+            "gpu_dump_graph_node_mapping": True,
+        }
     # Train
     losses, grads = [], []
     window_start = time.perf_counter()  # we tolerate the fact that we count compilation time at t=0
     elapsed_steps = 0
     for t in range(1, args.num_iterations + 1):
-        if args.use_lr_schedular:
-            optim_state = optim_state._replace(lr=lr_schedular(t))
-        x, y = data_loading(
-            data=train_data, batch_size=args.batch_size, context_length=args.context_length, rng=rng
-        )
-        model, optim_state, (loss, grad) = train_step(model, optim_state, x, y)
-        losses.append(loss)
-        grads.append(grad)
-        elapsed_steps += 1
+        if args.profile and args.profile_start == t:
+            jax.block_until_ready((model, optim_state))
+            jax.profiler.start_trace(
+                os.path.join(args.save_path, run_name), profiler_options=options
+            )
+            tracing = True
+        # HERE
+        with jax.profiler.StepTraceAnnotation("train", step_num=t):
+            if args.use_lr_schedular:
+                with jax.profiler.TraceAnnotation("lr_scheduler"):
+                    optim_state = optim_state._replace(lr=lr_schedular(t))
+            x, y = data_loading(
+                data=train_data,
+                batch_size=args.batch_size,
+                context_length=args.context_length,
+                rng=rng,
+            )
+            if t == 1:
+                cost_memory_analysis(train_step, (model, optim_state, x, y))
+            model, optim_state, (loss, grad) = train_step(model, optim_state, x, y)
+            losses.append(loss)
+            grads.append(grad)
+            elapsed_steps += 1
         # Logging
         if t % args.log_every == 0:
-            losses = jax.device_get(losses)
-            grads = jax.device_get(grads)
-            if args.log_perstep:
-                for i in range(args.log_every):
-                    step = t - args.log_every + i + 1
-                    logger.log("train/loss", losses[i], step)
-                    logger.log("train/grads", grads[i], step)
-            else:
-                logger.log("train/grads_max", np.max(grads), t)
+            with jax.profiler.TraceAnnotation("log_device"):
+                losses = jax.device_get(losses)
+                grads = jax.device_get(grads)
+            with jax.profiler.TraceAnnotation("log_write"):
+                if args.log_perstep:
+                    for i in range(args.log_every):
+                        step = t - args.log_every + i + 1
+                        logger.log("train/loss", losses[i], step)
+                        logger.log("train/grads", grads[i], step)
+                else:
+                    logger.log("train/grads_max", np.max(grads), t)
 
-            logger.log("train/avg_loss", np.mean(losses), t)
-            logger.log("train/avg_grads", np.mean(grads), t)
-            if args.use_lr_schedular:
-                logger.log("train/lr", lr_schedular(t), t)
-            # log tokens per second
-            period = time.perf_counter() - window_start
-            tok_per_s = (elapsed_steps * args.batch_size * args.context_length) / period
-            logger.log("perf/tokens_per_sec", tok_per_s, t)
-            losses, grads = [], []
-            elapsed_steps = 0
-            window_start = time.perf_counter()
+                logger.log("train/avg_loss", np.mean(losses), t)
+                logger.log("train/avg_grads", np.mean(grads), t)
+                if args.use_lr_schedular:
+                    logger.log("train/lr", lr_schedular(t), t)
+                # log tokens per second
+                period = time.perf_counter() - window_start
+                tok_per_s = (elapsed_steps * args.batch_size * args.context_length) / period
+                logger.log("perf/tokens_per_sec", tok_per_s, t)
+                losses, grads = [], []
+                elapsed_steps = 0
+                window_start = time.perf_counter()
         # Evaluate
         if t % args.eval_every == 0:
-            jax.block_until_ready((model, optim_state))
+            with jax.profiler.TraceAnnotation("eval_wait"):
+                jax.block_until_ready((model, optim_state))
             eval_start = time.perf_counter()
             val_loss = evaluate_step(model, valid_data)
             logger.log("val/loss", val_loss, t)
@@ -136,11 +170,17 @@ def train(args):
             save_checkpoint(
                 path=logger.log_dir, model=model, optim_state=optim_state, extra=vars(args)
             )
+        if args.profile and t == profile_end:
+            jax.block_until_ready((model, optim_state))
+            jax.profiler.stop_trace()
+            tracing = False
     # Final eval and checkpointing
     val_loss = evaluate_step(model, valid_data)
     logger.log("val/loss", val_loss, args.num_iterations + 1)
     save_checkpoint(path=logger.log_dir, model=model, optim_state=optim_state, extra=vars(args))
     logger.close()
+    if tracing:  # run ended inside the window
+        jax.profiler.stop_trace()
 
 
 if __name__ == "__main__":
@@ -188,5 +228,10 @@ if __name__ == "__main__":
     # SAVE
     parser.add_argument("--save_path", type=str, default="runs")
     parser.add_argument("--save_every", type=int, default=5000)
+    # Profile
+    parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--profile_start", type=int, default=10)
+    parser.add_argument("--profile_iterations", type=int, default=10)
+
     args = parser.parse_args()
     train(args=args)

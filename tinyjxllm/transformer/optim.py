@@ -71,10 +71,12 @@ def update_adamw(model, grad, state):
 
 
 # Gradient clipping
+@jax.named_call
 def global_norm(grad):
     return jnp.sqrt(sum(jnp.sum(jnp.square(g)) for g in jax.tree.leaves(grad)))
 
 
+@jax.named_call
 def clip_grads(grad, max_grad, eps=1e-6, norm=None):
     """
     Clip gradient using global norm.
@@ -87,6 +89,7 @@ def clip_grads(grad, max_grad, eps=1e-6, norm=None):
 
 
 # Cosine annealing
+@jax.profiler.annotate_function
 def cosine_annealing(t: int, lr_max: float, lr_min: float, t_warmup: int, t_final: int):
     return jnp.where(
         t < t_warmup,
