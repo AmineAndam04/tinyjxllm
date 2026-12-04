@@ -112,9 +112,11 @@ class RMSNorm:
         self.gain = jnp.ones((d_model,))
 
     def __call__(self, x: Array) -> Array:
+        x_dtype = x.dtype
+        x = x.astype(jnp.float32)
         ms = jnp.mean(x**2, axis=-1, keepdims=True)
-        x = x * jax.lax.rsqrt(ms + self.eps) * self.gain
-        return x
+        x = x * jax.lax.rsqrt(ms + self.eps) * self.gain.astype(jnp.float32)
+        return x.astype(x_dtype)
 
 
 def find_d_ff_(d_model: int, multiple_of: int = 64) -> int:
@@ -188,22 +190,29 @@ class RoPE:
         """
         token_position is assumed of (seq,) shape
         """
+        x_dtype = x.dtype
+        x = x.astype(jnp.float32)
+
         coses, sines = rope_rotations(max_seq_len=self.max_seq_len, d_h=self.d_h, theta=self.theta)
         coses = coses[token_positions]
         sines = sines[token_positions]
         frst, scnd = jnp.unstack(rearrange(x, " ... (i j) -> ... i j", j=2), axis=-1)
         x_sins = rearrange(jnp.stack([-scnd, frst], axis=-1), "... i j -> ... (i j)")
-        return x * coses + x_sins * sines
+        return (x * coses + x_sins * sines).astype(x_dtype)
 
 
 def scaled_dot_product_attention(Q: Array, K: Array, V: Array, mask: None | Array = None):
     """
     Scaled attention
     """
-    scores = (1 / math.sqrt(K.shape[-1])) * jnp.einsum("... a b, ... c b -> ... a c", Q, K)
+    scores = (1 / math.sqrt(K.shape[-1])) * jnp.einsum(
+        "... a b, ... c b -> ... a c", Q, K, preferred_element_type=jnp.float32
+    )
     if mask is not None:
         scores = jnp.where(mask, scores, -jnp.inf)
-    out = jnp.einsum("... a b, ... b c -> ... a c", jax.nn.softmax(scores, axis=-1), V)
+    out = jnp.einsum(
+        "... a b, ... b c -> ... a c", jax.nn.softmax(scores, axis=-1).astype(V.dtype), V
+    )
     return out
 
 
@@ -247,21 +256,30 @@ class MultiHeadSelfAttention:
     def __call__(self, x: Array, token_positions: Array | None = None) -> Array:
         with jax.named_scope("query"):
             query = rearrange(self.w_query(x), "... seq (h d) -> ... h seq d ", h=self.num_heads)
+            # query = rearrange(self.w_query(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
         with jax.named_scope("key"):
             key = rearrange(self.w_key(x), "... seq (h d) -> ... h seq d ", h=self.num_heads)
+            # key = rearrange(self.w_key(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
         with jax.named_scope("value"):
             value = rearrange(self.w_value(x), "... seq (h d) -> ... h seq d ", h=self.num_heads)
+            # value = rearrange(self.w_value(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
         if self.rope:
             if token_positions is None:
                 token_positions = jnp.arange(x.shape[-2])
             token_positions = token_positions[..., None, :]
+            # token_positions = token_positions[..., :, None]
             query = self.rope(query, token_positions)
             key = self.rope(key, token_positions)
+        # old one
         mask = jnp.tril(jnp.ones((x.shape[-2], x.shape[-2]), dtype=bool))
         with jax.named_scope("attention"):
             out = scaled_dot_product_attention(Q=query, K=key, V=value, mask=mask)
+        # new one
+        # with jax.named_scope("attention"):
+        #     out = jax.nn.dot_product_attention(query=query, key=key, value=value, is_causal=True)
         with jax.named_scope("out"):
             out = rearrange(out, "... h seq d -> ... seq (h d)")
+            # out = rearrange(out, "... seq h d -> ... seq (h d)")
             return self.w_output(out)
 
 
@@ -362,10 +380,15 @@ def cross_entropy_loss(logits: Array, targets: Array) -> Array:
     """
     Cross entropy loss
     """
+    logits = logits.astype(jnp.float32)
     loss = -jnp.take_along_axis(
         jax.nn.log_softmax(x=logits, axis=-1), indices=targets[..., None], axis=-1
     ).mean()
     return loss
+    # new version
+    # logsumexp = jax.nn.logsumexp(logits, axis=-1)
+    # z = jnp.take_along_axis(logits, targets[..., None], axis=-1)[..., 0]
+    # return (logsumexp - z).mean()
 
 
 def perplexity(logits: Array, targets: Array) -> Array:
@@ -418,9 +441,16 @@ def cost_memory_analysis(train_step, args):
     temp_size = mem.temp_size_in_bytes / 1024**3
     total_size = args_mem + out_mem + temp_size - alias_mem
     print(f"FLOPs: {cost['flops']:.2f}")
+    print(f"Bytes accessed: {cost['bytes accessed']/ (1024**3):.2f} GiB")
     print(
         f"Memory: total {total_size:.2f} | "
         f"temp {temp_size:.2f} | "
         f"args {args_mem:.2f} | "
         f"out {out_mem:.2f} GiB"
+    )
+
+
+def cast_tree_to_type(tree, dtype):
+    return jax.tree.map(
+        lambda x: x.astype(dtype) if jnp.issubdtype(x.dtype, jnp.floating) else x, tree
     )

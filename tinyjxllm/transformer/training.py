@@ -8,11 +8,18 @@ from datetime import datetime
 from functools import partial
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 from checkpoint import save_checkpoint
 from logger import Logger
 from optim import clip_grads, cosine_annealing, get_optim_by_name, global_norm
-from transformer import TransformerLM, cost_memory_analysis, count_params, cross_entropy_loss
+from transformer import (
+    TransformerLM,
+    cost_memory_analysis,
+    count_params,
+    cross_entropy_loss,
+    cast_tree_to_type,
+)
 
 from data import data_loading, iterate_eval_data
 
@@ -20,6 +27,7 @@ ACT_FUN = {
     "silu": jax.nn.silu,
     "relu": jax.nn.relu,
 }
+DTYPES = {"fp32": jnp.float32, "fp16": jnp.float16, "bfp16": jnp.bfloat16}
 
 
 def train(args):
@@ -66,32 +74,48 @@ def train(args):
             t_warmup=args.t_warmup,
             t_final=args.t_final,
         )
+    # Training precision
+    train_dtype = DTYPES[args.precision]
+    mpt_scale = jnp.array(args.scale if args.precision == "fp16" else 1.0)
 
-    # training & eval functions
+    # Training & eval functions
     @jax.jit
     def loss_fn(model, x, y):
-        y_hat = model(token_ids=x)
-        return cross_entropy_loss(logits=y_hat, targets=y)
+        model_mpt = cast_tree_to_type(model, dtype=train_dtype)
+        y_hat = model_mpt(token_ids=x)
+        return mpt_scale * cross_entropy_loss(logits=y_hat, targets=y)
 
     @jax.jit(donate_argnums=(0, 1))
     # TODO I should test the real benefits of donate_argnums with large nets
     def train_step(model, optim_state, x, y):
-        # TODO no need to scope train_step, jitted functions are already "scoped"
-        # with jax.named_scope("train_step"):
         with jax.named_scope("forward_backward"):
             loss, grads = jax.value_and_grad(loss_fn)(model, x, y)
+        # unscale when using fp16
+        if args.precision == "fp16":
+            loss = loss / mpt_scale
+            grads = jax.tree.map(lambda g: g / mpt_scale, grads)
         grad_norm = global_norm(grads)
         if args.clip_grads > 0:
             grads = clip_grads(grads, args.clip_grads, eps=args.optim_eps, norm=grad_norm)
         with jax.named_scope("update"):
-            model, optim_state = optim_update(model=model, grad=grads, state=optim_state)
-        return model, optim_state, (loss, grad_norm)
+            if args.precision == "fp16":
+                finite = jnp.isfinite(grad_norm)
+                model, optim_state = jax.lax.cond(
+                    finite,
+                    lambda _: optim_update(model=model, grad=grads, state=optim_state),
+                    lambda _: (model, optim_state),
+                    None,
+                )
+            else:
+                finite = True
+                model, optim_state = optim_update(model=model, grad=grads, state=optim_state)
+        return model, optim_state, (loss, grad_norm, finite)
 
     @partial(jax.profiler.annotate_function, name="evaluate_step")
     def evaluate_step(model, val_data):
         total, count = 0.0, 0
         for x, y in iterate_eval_data(val_data, args.batch_size, args.context_length):
-            total += loss_fn(model, x, y) * x.size
+            total += (loss_fn(model, x, y) / mpt_scale) * x.size
             count += x.size
         return float(total) / count
 
@@ -104,7 +128,7 @@ def train(args):
             "gpu_dump_graph_node_mapping": True,
         }
     # Train
-    losses, grads = [], []
+    losses, grads, finites = [], [], []
     window_start = time.perf_counter()  # we tolerate the fact that we count compilation time at t=0
     elapsed_steps = 0
     for t in range(1, args.num_iterations + 1):
@@ -127,33 +151,44 @@ def train(args):
             )
             if t == 1:
                 cost_memory_analysis(train_step, (model, optim_state, x, y))
-            model, optim_state, (loss, grad) = train_step(model, optim_state, x, y)
+            model, optim_state, (loss, grad, finite) = train_step(model, optim_state, x, y)
             losses.append(loss)
             grads.append(grad)
+            finites.append(finite)
             elapsed_steps += 1
         # Logging
-        if t % args.log_every == 0:
+        if t % args.log_every == 0 or t == args.num_iterations:
             with jax.profiler.TraceAnnotation("log_device"):
-                losses = jax.device_get(losses)
-                grads = jax.device_get(grads)
+                losses = np.asarray(jax.device_get(losses))
+                grads = np.asarray(jax.device_get(grads))
+                finites = np.asarray(jax.device_get(finites), dtype=bool)
             with jax.profiler.TraceAnnotation("log_write"):
                 if args.log_perstep:
-                    for i in range(args.log_every):
-                        step = t - args.log_every + i + 1
-                        logger.log("train/loss", losses[i], step)
-                        logger.log("train/grads", grads[i], step)
-                else:
-                    logger.log("train/grads_max", np.max(grads), t)
+                    for i in range(len(losses)):
+                        step = t - len(losses) + i + 1
+                        if np.isfinite(losses[i]):
+                            logger.log("train/loss", losses[i], step)
+                        if np.isfinite(grads[i]):
+                            logger.log("train/grads", grads[i], step)
 
-                logger.log("train/avg_loss", np.mean(losses), t)
-                logger.log("train/avg_grads", np.mean(grads), t)
+                valid_losses = losses[np.isfinite(losses)]
+                valid_grads = grads[np.isfinite(grads)]
+                if valid_losses.size > 0:
+                    logger.log("train/avg_loss", valid_losses.mean(), t)
+                if valid_grads.size > 0:
+                    logger.log("train/avg_grads", valid_grads.mean(), t)
+                    if not args.log_perstep:
+                        logger.log("train/grads_max", valid_grads.max(), t)
+                if args.precision == "fp16":
+                    logger.log("train/skipped_frac", 1.0 - finites.mean(), t)
                 if args.use_lr_schedular:
                     logger.log("train/lr", lr_schedular(t), t)
+
                 # log tokens per second
                 period = time.perf_counter() - window_start
                 tok_per_s = (elapsed_steps * args.batch_size * args.context_length) / period
                 logger.log("perf/tokens_per_sec", tok_per_s, t)
-                losses, grads = [], []
+                losses, grads, finites = [], [], []
                 elapsed_steps = 0
                 window_start = time.perf_counter()
         # Evaluate
@@ -168,7 +203,11 @@ def train(args):
         # Save checkpoint
         if t % args.save_every == 0:
             save_checkpoint(
-                path=logger.log_dir, model=model, optim_state=optim_state, extra=vars(args)
+                path=logger.log_dir,
+                model=model,
+                optim_state=optim_state,
+                extra=vars(args),
+                params_only=args.params_only,
             )
         if args.profile and t == profile_end:
             jax.block_until_ready((model, optim_state))
@@ -216,6 +255,10 @@ if __name__ == "__main__":
     # Training
     parser.add_argument("--num_iterations", type=int, default=40000)
     parser.add_argument("--batch_size", type=int, default=32)
+    # Mixed Precision Training
+    parser.add_argument("--precision", choices=["fp32", "fp16", "bfp16"], default="fp32")
+    parser.add_argument("--scale", type=float, default=1024)
+
     # Logger
     parser.add_argument("--logger", choices=["tensorboard", "wandb"], default="tensorboard")
     parser.add_argument("--wandb_project", type=str, default="JAX-LLMs")
@@ -227,6 +270,7 @@ if __name__ == "__main__":
     parser.add_argument("--eval_every", type=int, default=100)
     # SAVE
     parser.add_argument("--save_path", type=str, default="runs")
+    parser.add_argument("--params_only", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--save_every", type=int, default=5000)
     # Profile
     parser.add_argument("--profile", action="store_true")
