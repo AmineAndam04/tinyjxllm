@@ -1,7 +1,15 @@
 import os  # noqa: I001
 
+# For profiling
 # os.environ["XLA_FLAGS"] = os.environ.get("XLA_FLAGS", "") + " --xla_gpu_enable_command_buffer="
-# os.environ["XLA_CLIENT_MEM_FRACTION"] = "0.92"
+
+# For performance
+# I took 0.9 from https://github.com/NVIDIA/JAX-Toolbox/blob/main/docs/GPU_performance.md#flags-to-manage-memory-used-in-jaxxla
+os.environ["XLA_CLIENT_MEM_FRACTION"] = "0.9"
+# From https://docs.jax.dev/en/latest/gpu_performance_tips.html
+os.environ["XLA_FLAGS"] = (
+    "--xla_gpu_triton_gemm_any=True " "--xla_gpu_enable_latency_hiding_scheduler=true "
+)
 import argparse
 import time
 from datetime import datetime
@@ -15,18 +23,15 @@ from logger import Logger
 from optim import clip_grads, cosine_annealing, get_optim_by_name, global_norm
 from transformer import (
     TransformerLM,
+    cast_tree_to_type,
     cost_memory_analysis,
     count_params,
     cross_entropy_loss,
-    cast_tree_to_type,
 )
 
 from data import data_loading, iterate_eval_data
 
-ACT_FUN = {
-    "silu": jax.nn.silu,
-    "relu": jax.nn.relu,
-}
+ACT_FUN = {"silu": jax.nn.silu, "relu": jax.nn.relu}
 DTYPES = {"fp32": jnp.float32, "fp16": jnp.float16, "bfp16": jnp.bfloat16}
 
 
@@ -122,35 +127,40 @@ def train(args):
     tracing = False
     if args.profile:
         profile_end = args.profile_start + args.profile_iterations - 1
-        options = jax.profiler.ProfileOptions()
-        options.advanced_configuration = {
-            "gpu_enable_cupti_activity_graph_trace": True,
-            "gpu_dump_graph_node_mapping": True,
-        }
+        # these options are not always needed (depends on GPU, needed for T4 but not for RTX)
+        # options = jax.profiler.ProfileOptions()
+        # options.advanced_configuration = {
+        #     "gpu_enable_cupti_activity_graph_trace": True,
+        #     "gpu_dump_graph_node_mapping": True,
+        # }
     # Train
     losses, grads, finites = [], [], []
     window_start = time.perf_counter()  # we tolerate the fact that we count compilation time at t=0
     elapsed_steps = 0
     for t in range(1, args.num_iterations + 1):
+        # Check and prepare for profiling
         if args.profile and args.profile_start == t:
             jax.block_until_ready((model, optim_state))
             jax.profiler.start_trace(
-                os.path.join(args.save_path, run_name), profiler_options=options
+                os.path.join(args.save_path, run_name),  # profiler_options=options
             )
             tracing = True
-        # HERE
         with jax.profiler.StepTraceAnnotation("train", step_num=t):
+            # lr scheduler
             if args.use_lr_schedular:
                 with jax.profiler.TraceAnnotation("lr_scheduler"):
                     optim_state = optim_state._replace(lr=lr_schedular(t))
+            # Get the batch
             x, y = data_loading(
                 data=train_data,
                 batch_size=args.batch_size,
                 context_length=args.context_length,
                 rng=rng,
             )
+            # Expected FLOPs and Memory
             if t == 1:
                 cost_memory_analysis(train_step, (model, optim_state, x, y))
+            # Update the LLM
             model, optim_state, (loss, grad, finite) = train_step(model, optim_state, x, y)
             losses.append(loss)
             grads.append(grad)
@@ -216,7 +226,13 @@ def train(args):
     # Final eval and checkpointing
     val_loss = evaluate_step(model, valid_data)
     logger.log("val/loss", val_loss, args.num_iterations + 1)
-    save_checkpoint(path=logger.log_dir, model=model, optim_state=optim_state, extra=vars(args))
+    save_checkpoint(
+        path=logger.log_dir,
+        model=model,
+        optim_state=optim_state,
+        extra=vars(args),
+        params_only=args.params_only,
+    )
     logger.close()
     if tracing:  # run ended inside the window
         jax.profiler.stop_trace()
