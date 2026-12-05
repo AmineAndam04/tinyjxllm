@@ -255,31 +255,21 @@ class MultiHeadSelfAttention:
 
     def __call__(self, x: Array, token_positions: Array | None = None) -> Array:
         with jax.named_scope("query"):
-            query = rearrange(self.w_query(x), "... seq (h d) -> ... h seq d ", h=self.num_heads)
-            # query = rearrange(self.w_query(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
+            query = rearrange(self.w_query(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
         with jax.named_scope("key"):
-            key = rearrange(self.w_key(x), "... seq (h d) -> ... h seq d ", h=self.num_heads)
-            # key = rearrange(self.w_key(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
+            key = rearrange(self.w_key(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
         with jax.named_scope("value"):
-            value = rearrange(self.w_value(x), "... seq (h d) -> ... h seq d ", h=self.num_heads)
-            # value = rearrange(self.w_value(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
+            value = rearrange(self.w_value(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
         if self.rope:
             if token_positions is None:
                 token_positions = jnp.arange(x.shape[-2])
-            token_positions = token_positions[..., None, :]
-            # token_positions = token_positions[..., :, None]
+            token_positions = token_positions[..., :, None]
             query = self.rope(query, token_positions)
             key = self.rope(key, token_positions)
-        # old one
-        mask = jnp.tril(jnp.ones((x.shape[-2], x.shape[-2]), dtype=bool))
         with jax.named_scope("attention"):
-            out = scaled_dot_product_attention(Q=query, K=key, V=value, mask=mask)
-        # new one
-        # with jax.named_scope("attention"):
-        #     out = jax.nn.dot_product_attention(query=query, key=key, value=value, is_causal=True)
+            out = jax.nn.dot_product_attention(query=query, key=key, value=value, is_causal=True)
         with jax.named_scope("out"):
-            out = rearrange(out, "... h seq d -> ... seq (h d)")
-            # out = rearrange(out, "... seq h d -> ... seq (h d)")
+            out = rearrange(out, "... seq h d -> ... seq (h d)")
             return self.w_output(out)
 
 
@@ -381,14 +371,9 @@ def cross_entropy_loss(logits: Array, targets: Array) -> Array:
     Cross entropy loss
     """
     logits = logits.astype(jnp.float32)
-    loss = -jnp.take_along_axis(
-        jax.nn.log_softmax(x=logits, axis=-1), indices=targets[..., None], axis=-1
-    ).mean()
-    return loss
-    # new version
-    # logsumexp = jax.nn.logsumexp(logits, axis=-1)
-    # z = jnp.take_along_axis(logits, targets[..., None], axis=-1)[..., 0]
-    # return (logsumexp - z).mean()
+    logsumexp = jax.nn.logsumexp(logits, axis=-1)
+    z = jnp.take_along_axis(logits, targets[..., None], axis=-1)[..., 0]
+    return (logsumexp - z).mean()
 
 
 def perplexity(logits: Array, targets: Array) -> Array:
