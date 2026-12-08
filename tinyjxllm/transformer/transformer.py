@@ -267,7 +267,9 @@ class MultiHeadSelfAttention:
             query = self.rope(query, token_positions)
             key = self.rope(key, token_positions)
         with jax.named_scope("attention"):
-            out = jax.nn.dot_product_attention(query=query, key=key, value=value, is_causal=True)
+            out = jax.nn.dot_product_attention(
+                query=query, key=key, value=value, is_causal=True
+            )  # ,implementation="cudnn")
         with jax.named_scope("out"):
             out = rearrange(out, "... seq h d -> ... seq (h d)")
             return self.w_output(out)
