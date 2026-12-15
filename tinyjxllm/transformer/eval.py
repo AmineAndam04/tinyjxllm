@@ -56,6 +56,7 @@ def load_model_and_config(model_path):
         num_layers=config.num_layers,
         d_model=config.d_model,
         num_heads=config.num_heads,
+        num_groups=config.num_groups if config.use_gqa else config.num_heads,
         d_ff=None if config.d_ff < 0 else config.d_ff,
         rope_theta=config.rope_theta,
         use_bias=config.use_bias,

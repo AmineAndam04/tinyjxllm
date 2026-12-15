@@ -42,6 +42,9 @@ def train(args):
     # Logger
     run_name = f"{args.run_name}_{datetime.now():%Y-%m-%d_%H-%M-%S}"
     logger = Logger(args, run_name)
+    if args.use_gqa and args.num_groups == args.num_heads:
+        print("GQA (or MQA) was enabled but num_heads == num_groups")
+        return 0
     # Import data
     train_data = np.load(args.train_path, mmap_mode="r")
     valid_data = np.load(args.valid_path, mmap_mode="r")
@@ -53,6 +56,7 @@ def train(args):
         num_layers=args.num_layers,
         d_model=args.d_model,
         num_heads=args.num_heads,
+        num_groups=args.num_groups if args.use_gqa else args.num_heads,
         d_ff=args.d_ff if args.d_ff > 0 else None,
         rope_theta=args.rope_theta,
         use_bias=args.use_bias,
@@ -250,6 +254,8 @@ if __name__ == "__main__":
     parser.add_argument("--num_layers", type=int, default=4)
     parser.add_argument("--d_model", type=int, default=512)
     parser.add_argument("--num_heads", type=int, default=16)
+    parser.add_argument("--use_gqa", action="store_true", help="Use GQA or MQA")
+    parser.add_argument("--num_groups", type=int, default=16, help="Number of groups (MQA=1)")
     parser.add_argument("--d_ff", type=int, default=-1)
     parser.add_argument("--rope_theta", type=float, default=10000)
     parser.add_argument("--use_bias", action="store_true")

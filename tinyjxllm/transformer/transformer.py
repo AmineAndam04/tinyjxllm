@@ -88,7 +88,7 @@ class Embedding:
         self.dim_embedding = dim_embedding
         self.embeddings = normal_init(key, (num_embeddings, dim_embedding), std=0.02)
 
-    def __call__(self, x: Int[ArrayLike, "..."]) -> Array:
+    def __call__(self, x: Int[ArrayLike, ...]) -> Array:
         if not jnp.issubdtype(x.dtype, jnp.integer):
             raise TypeError(f"Inputs should be integers, got {x.dtype}")
         return self.embeddings.at[x].get(mode="fill", fill_value=jnp.nan)
@@ -218,36 +218,42 @@ def scaled_dot_product_attention(Q: Array, K: Array, V: Array, mask: None | Arra
 
 @auto_pytree_with_keys(
     children=("w_query", "w_key", "w_value", "w_output", "rope"),
-    aux_data=("d_model", "num_heads", "use_bias"),
+    aux_data=("d_model", "num_heads", "num_groups", "use_bias"),
 )
-class MultiHeadSelfAttention:
+class SelfAttention:
     """
-    Multi-head attention layer
+    Self Attention layer (MHA, GQA, MQA)
     """
 
     def __init__(
         self,
         d_model: int,
         num_heads: int,
+        num_groups: int,
         use_bias: bool = False,
         rope: RoPE | None = None,
         *,
         key: PRNGKeyArray,
     ) -> None:
         assert d_model % num_heads == 0
+        assert num_heads % num_groups == 0
         if rope is not None:
             assert rope.d_h == d_model // num_heads
         self.d_model = d_model
         self.num_heads = num_heads
+        self.num_groups = num_groups
         self.use_bias = use_bias
         self.rope = rope
+        d_h = d_model // num_heads
         key1, key2, key3, key4 = jax.random.split(key, 4)
         self.w_query = Linear(
             in_features=d_model, out_features=d_model, use_bias=use_bias, key=key1
         )
-        self.w_key = Linear(in_features=d_model, out_features=d_model, use_bias=use_bias, key=key2)
+        self.w_key = Linear(
+            in_features=d_model, out_features=num_groups * d_h, use_bias=use_bias, key=key2
+        )
         self.w_value = Linear(
-            in_features=d_model, out_features=d_model, use_bias=use_bias, key=key3
+            in_features=d_model, out_features=num_groups * d_h, use_bias=use_bias, key=key3
         )
         self.w_output = Linear(
             in_features=d_model, out_features=d_model, use_bias=use_bias, key=key4
@@ -257,9 +263,9 @@ class MultiHeadSelfAttention:
         with jax.named_scope("query"):
             query = rearrange(self.w_query(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
         with jax.named_scope("key"):
-            key = rearrange(self.w_key(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
+            key = rearrange(self.w_key(x), "... seq (g d) -> ... seq g d ", g=self.num_groups)
         with jax.named_scope("value"):
-            value = rearrange(self.w_value(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
+            value = rearrange(self.w_value(x), "... seq (g d) -> ... seq g d ", g=self.num_groups)
         if self.rope:
             if token_positions is None:
                 token_positions = jnp.arange(x.shape[-2])
@@ -288,6 +294,7 @@ class TransformerBlock:
         self,
         d_model: int,
         num_heads: int,
+        num_groups: int,
         d_ff: int | None = None,
         *,
         use_bias: bool = False,
@@ -298,8 +305,13 @@ class TransformerBlock:
     ) -> None:
         key1, key2 = jax.random.split(key)
         self.norm1 = RMSNorm(d_model=d_model, eps=eps)
-        self.attn = MultiHeadSelfAttention(
-            d_model=d_model, num_heads=num_heads, use_bias=use_bias, rope=rope, key=key1
+        self.attn = SelfAttention(
+            d_model=d_model,
+            num_heads=num_heads,
+            num_groups=num_groups,
+            use_bias=use_bias,
+            rope=rope,
+            key=key1,
         )
 
         self.norm2 = RMSNorm(d_model=d_model, eps=eps)
@@ -327,6 +339,7 @@ class TransformerLM:
         num_layers: int,
         d_model: int,
         num_heads: int,
+        num_groups: int,
         d_ff: int | None = None,
         *,
         rope_theta: float = 10000.0,
@@ -345,6 +358,7 @@ class TransformerLM:
             TransformerBlock(
                 d_model=d_model,
                 num_heads=num_heads,
+                num_groups=num_groups,
                 d_ff=d_ff,
                 use_bias=use_bias,
                 act_fun=act_fun,
