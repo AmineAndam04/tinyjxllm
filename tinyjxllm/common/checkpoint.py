@@ -8,7 +8,6 @@ import jax.numpy as jnp
 import numpy as np
 
 
-# TODO in the last iteration save just the params
 @jax.profiler.annotate_function
 def save_checkpoint(path, model, optim_state, extra: dict, params_only=False):
     os.makedirs(path, exist_ok=True)

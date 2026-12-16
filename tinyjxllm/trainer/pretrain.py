@@ -18,32 +18,29 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 import numpy as np
-from checkpoint import save_checkpoint
-from logger import Logger
-from optim import clip_grads, cosine_annealing, get_optim_by_name, global_norm
-from transformer import (
-    TransformerLM,
-    cast_tree_to_type,
-    cost_memory_analysis,
-    count_params,
-    cross_entropy_loss,
-)
 
-from data import data_loading, iterate_eval_data
+from tinyjxllm.common.checkpoint import save_checkpoint
+from tinyjxllm.common.data import data_loading, iterate_eval_data
+from tinyjxllm.common.gradient import clip_grads, global_norm
+from tinyjxllm.common.logger import Logger
+from tinyjxllm.common.loss import cross_entropy_loss
+from tinyjxllm.common.scheduler import cosine_annealing
+from tinyjxllm.layers.utils import cast_tree_to_type, cost_memory_analysis, count_params
+from tinyjxllm.models.base_dense_model import TransformerLM
+from tinyjxllm.optim.optim import get_optim_by_name
 
-ACT_FUN = {"silu": jax.nn.silu, "relu": jax.nn.relu}
 DTYPES = {"fp32": jnp.float32, "fp16": jnp.float16, "bfp16": jnp.bfloat16}
 
 
-def train(args):
+def train(args):  # noqa: PLR0912, PLR0915
     # Random seeds
     rng = np.random.default_rng(args.seed)
     key = jax.random.key(args.seed)
     # Logger
     run_name = f"{args.run_name}_{datetime.now():%Y-%m-%d_%H-%M-%S}"
     logger = Logger(args, run_name)
-    if args.use_gqa and args.num_groups == args.num_heads:
-        print("GQA (or MQA) was enabled but num_heads == num_groups")
+    if args.use_gqa and args.num_kv_heads == args.num_heads:
+        print("GQA (or MQA) was enabled but num_heads == num_kv_heads")
         return 0
     # Import data
     train_data = np.load(args.train_path, mmap_mode="r")
@@ -56,11 +53,12 @@ def train(args):
         num_layers=args.num_layers,
         d_model=args.d_model,
         num_heads=args.num_heads,
-        num_groups=args.num_groups if args.use_gqa else args.num_heads,
+        num_kv_heads=args.num_kv_heads if args.use_gqa else args.num_heads,
         d_ff=args.d_ff if args.d_ff > 0 else None,
         rope_theta=args.rope_theta,
         use_bias=args.use_bias,
-        act_fun=ACT_FUN[args.act_fun],
+        act_fun=args.act_fun,
+        tie_embeddings=args.tie_embeddings,
         eps=args.eps,
         key=key,
     )
@@ -255,11 +253,12 @@ if __name__ == "__main__":
     parser.add_argument("--d_model", type=int, default=512)
     parser.add_argument("--num_heads", type=int, default=16)
     parser.add_argument("--use_gqa", action="store_true", help="Use GQA or MQA")
-    parser.add_argument("--num_groups", type=int, default=16, help="Number of groups (MQA=1)")
+    parser.add_argument("--num_kv_heads", type=int, default=16, help=" MQA=1")
     parser.add_argument("--d_ff", type=int, default=-1)
     parser.add_argument("--rope_theta", type=float, default=10000)
     parser.add_argument("--use_bias", action="store_true")
     parser.add_argument("--act_fun", type=str, default="silu")
+    parser.add_argument("--tie_embeddings", action="store_true")
     parser.add_argument("--eps", type=float, default=1e-6)
     # Optim
     parser.add_argument("--optim", type=str, default="adamw")
