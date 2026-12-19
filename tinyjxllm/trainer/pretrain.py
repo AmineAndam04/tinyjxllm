@@ -20,8 +20,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from tinyjxllm.common.checkpoint import save_checkpoint
-from tinyjxllm.common.data import data_loading, iterate_eval_data
 from tinyjxllm.common.gradient import clip_grads, global_norm
+from tinyjxllm.common.load_data import data_loading, iterate_eval_data
 from tinyjxllm.common.logger import Logger
 from tinyjxllm.common.loss import cross_entropy_loss
 from tinyjxllm.common.scheduler import cosine_annealing

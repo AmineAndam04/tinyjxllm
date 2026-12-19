@@ -30,7 +30,6 @@ class Linear:
         self.use_bias = use_bias
         wkey, bkey = jax.random.split(key)
         lim = 1 / math.sqrt(in_features)
-        # self.weight = uniform_init(wkey, (out_features, in_features), lim)
         self.weight = initialize(
             init_name="symmetric_uniform",
             key=wkey,

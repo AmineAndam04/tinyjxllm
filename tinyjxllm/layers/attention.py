@@ -3,6 +3,7 @@ import jax.numpy as jnp
 from einops import rearrange
 from jaxtyping import Array, PRNGKeyArray
 
+from tinyjxllm.decode.cache import KV_cache
 from tinyjxllm.layers.base import auto_pytree_with_keys
 from tinyjxllm.layers.embedding import RoPE
 from tinyjxllm.layers.linear import Linear
@@ -51,23 +52,58 @@ class SelfAttention:
             in_features=d_model, out_features=d_model, use_bias=use_bias, key=key4
         )
 
-    def __call__(self, x: Array, token_positions: Array | None = None) -> Array:
+    def __call__(
+        self,
+        x: Array,
+        token_positions: Array | None = None,
+        kv_cache: None | KV_cache = None,
+        prefill: bool = False,
+        seq_lengths: Array | None = None,
+    ):
         with jax.named_scope("query"):
             query = rearrange(self.w_query(x), "... seq (h d) -> ... seq h d ", h=self.num_heads)
         with jax.named_scope("key"):
             key = rearrange(self.w_key(x), "... seq (g d) -> ... seq g d ", g=self.num_kv_heads)
         with jax.named_scope("value"):
             value = rearrange(self.w_value(x), "... seq (g d) -> ... seq g d ", g=self.num_kv_heads)
+
         if self.rope:
             if token_positions is None:
                 token_positions = jnp.arange(x.shape[-2])
+                if kv_cache is not None:
+                    token_positions = kv_cache.seq_pos[:, None] + token_positions
             token_positions = token_positions[..., :, None]
             query = self.rope(query, token_positions)
             key = self.rope(key, token_positions)
+
+        with jax.named_scope("kv_cache"):
+            if kv_cache is not None:
+                kv_cache = kv_cache.update(key, value, seq_lengths)
+
         with jax.named_scope("attention"):
-            out = jax.nn.dot_product_attention(
-                query=query, key=key, value=value, is_causal=True
-            )  # ,implementation="cudnn")
+            if kv_cache is None or prefill:
+                out = jax.nn.dot_product_attention(
+                    query=query,
+                    key=key,
+                    value=value,
+                    is_causal=True,
+                    query_seq_lengths=seq_lengths,
+                    key_value_seq_lengths=seq_lengths,
+                    # implementation="cudnn",
+                )
+            else:
+                assert x.shape[-2] == 1
+                out = jax.nn.dot_product_attention(
+                    query=query,
+                    key=kv_cache.k_cache,
+                    value=kv_cache.v_cache,
+                    key_value_seq_lengths=kv_cache.cache_pos,  # we pre-allocate kv-cache, so we don't want to attend to empty positions
+                    # ,implementation="cudnn"
+                )
+
         with jax.named_scope("out"):
             out = rearrange(out, "... seq h d -> ... seq (h d)")
-            return self.w_output(out)
+            out = self.w_output(out)
+        if kv_cache is not None:
+            return out, kv_cache
+        return out

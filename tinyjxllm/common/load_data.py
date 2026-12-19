@@ -27,3 +27,9 @@ def iterate_eval_data(data, batch_size: int, context_length: int):
             window = np.asarray(data[idx], dtype=np.int32)
             x, y = jnp.asarray(window[:, :-1]), jnp.asarray(window[:, 1:])
         yield x, y
+
+
+def load_list_of_text(data_path):
+    with open(data_path, "r", encoding="utf-8") as file:
+        txt = file.read().splitlines()
+    return txt

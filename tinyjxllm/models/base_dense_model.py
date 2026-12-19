@@ -1,6 +1,10 @@
+from functools import partial
+
 import jax
+import jax.numpy as jnp
 from jaxtyping import Array, PRNGKeyArray
 
+from tinyjxllm.decode.cache import KV_cache
 from tinyjxllm.layers.attention import SelfAttention
 from tinyjxllm.layers.base import auto_pytree_with_keys
 from tinyjxllm.layers.embedding import Embedding, RoPE
@@ -44,9 +48,27 @@ class TransformerBlock:
         self.norm2 = RMSNorm(d_model=d_model, eps=eps)
         self.ff = FeedForward(d_model=d_model, d_ff=d_ff, act_fun=act_fun, key=key2)
 
-    def __call__(self, x: Array, token_positions: None | Array = None) -> Array:
-        x = x + self.attn(x=self.norm1(x), token_positions=token_positions)
+    def __call__(
+        self,
+        x: Array,
+        token_positions: Array | None = None,
+        kv_cache: KV_cache | None = None,
+        prefill: bool = False,
+        seq_lengths: Array | None = None,
+    ):
+        attn_out = self.attn(
+            x=self.norm1(x),
+            token_positions=token_positions,
+            kv_cache=kv_cache,
+            prefill=prefill,
+            seq_lengths=seq_lengths,
+        )
+        if kv_cache is not None:
+            attn_out, kv_cache = attn_out
+        x = x + attn_out
         x = x + self.ff(self.norm2(x))
+        if kv_cache is not None:
+            return x, kv_cache
         return x
 
 
@@ -70,6 +92,7 @@ class TransformerLM:
         d_ff: int | None = None,
         *,
         rope_theta: float = 10000.0,
+        rope_max_seq_len: int | None = None,
         use_bias: bool = False,
         act_fun: str = "silu",
         tie_embeddings: bool = False,
@@ -79,8 +102,9 @@ class TransformerLM:
         assert d_model % num_heads == 0
         keys = jax.random.split(key, num_layers + 2)
         self.context_length = context_length
+        rope_max_seq_len = context_length if rope_max_seq_len is None else rope_max_seq_len
 
-        rope = RoPE(theta=rope_theta, d_h=d_model // num_heads, max_seq_len=context_length)
+        rope = RoPE(theta=rope_theta, d_h=d_model // num_heads, max_seq_len=rope_max_seq_len)
         self.token_embeddings = Embedding(vocab_size, d_model, key=keys[0])
         self.blocks = tuple(
             TransformerBlock(
@@ -102,12 +126,39 @@ class TransformerLM:
         else:
             self.lm_head = None
 
-    def __call__(self, token_ids: Array, token_positions: Array | None = None) -> Array:
+    @partial(
+        jax.jit,
+        static_argnames=("prefill",),
+        donate_argnames=("kv_cache",),
+    )
+    def __call__(
+        self,
+        token_ids: Array,
+        token_positions: Array | None = None,
+        kv_cache: None | tuple = None,
+        prefill: bool = False,
+        seq_lengths: Array | None = None,
+    ):
         x = self.token_embeddings(token_ids)
-        for block in self.blocks:
-            x = block(x, token_positions)
+        updated_kv_cache = []
+        for i, block in enumerate(self.blocks):
+            if kv_cache is None:
+                x = block(x, token_positions=token_positions, seq_lengths=seq_lengths)
+            else:
+                x, block_kv_cache = block(
+                    x,
+                    token_positions=token_positions,
+                    kv_cache=kv_cache[i],
+                    prefill=prefill,
+                    seq_lengths=seq_lengths,
+                )
+                updated_kv_cache.append(block_kv_cache)
+        if kv_cache is not None:
+            x = x[:, -1, :] if seq_lengths is None else x[jnp.arange(x.shape[0]), seq_lengths - 1]
         x = self.ln_final(x)
         with jax.named_scope("lm_head"):
-            if self.lm_head is None:
-                return self.token_embeddings.decode(x)
-            return self.lm_head(x)
+            logits = self.token_embeddings.decode(x) if self.lm_head is None else self.lm_head(x)
+            if kv_cache is None:
+                return logits
+            else:
+                return logits, tuple(updated_kv_cache)

@@ -21,9 +21,11 @@ class Embedding:
     def __init__(self, num_embeddings: int, dim_embedding: int, *, key: PRNGKeyArray) -> None:
         self.num_embeddings = num_embeddings
         self.dim_embedding = dim_embedding
-        # self.embeddings = normal_init(key, (num_embeddings, dim_embedding), std=0.02)
         self.embeddings = initialize(
-            init_name="normal", key=key, shape=(num_embeddings, dim_embedding), init_param=0.02
+            init_name="normal",
+            key=key,
+            shape=(num_embeddings, dim_embedding),
+            init_param=0.02,
         )
 
     def __call__(self, x: Int[ArrayLike, ...]) -> Array:
