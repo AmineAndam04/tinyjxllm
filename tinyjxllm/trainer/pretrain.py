@@ -12,6 +12,7 @@ os.environ["XLA_FLAGS"] = (
 )
 import argparse
 import time
+import tomllib
 from datetime import datetime
 from functools import partial
 
@@ -22,6 +23,7 @@ import numpy as np
 from tinyjxllm.common.checkpoint import save_checkpoint
 from tinyjxllm.common.gradient import clip_grads, global_norm
 from tinyjxllm.common.load_data import data_loading, iterate_eval_data
+from tinyjxllm.common.load_model import model_from_config
 from tinyjxllm.common.logger import Logger
 from tinyjxllm.common.loss import cross_entropy_loss
 from tinyjxllm.common.scheduler import cosine_annealing
@@ -39,29 +41,12 @@ def train(args):  # noqa: PLR0912, PLR0915
     # Logger
     run_name = f"{args.run_name}_{datetime.now():%Y-%m-%d_%H-%M-%S}"
     logger = Logger(args, run_name)
-    if args.use_gqa and args.num_kv_heads == args.num_heads:
-        print("GQA (or MQA) was enabled but num_heads == num_kv_heads")
-        return 0
     # Import data
     train_data = np.load(args.train_path, mmap_mode="r")
     valid_data = np.load(args.valid_path, mmap_mode="r")
     print("Tokens in training data: ", len(train_data))
     # Model
-    model = TransformerLM(
-        vocab_size=args.vocab_size,
-        context_length=args.context_length,
-        num_layers=args.num_layers,
-        d_model=args.d_model,
-        num_heads=args.num_heads,
-        num_kv_heads=args.num_kv_heads if args.use_gqa else args.num_heads,
-        d_ff=args.d_ff if args.d_ff > 0 else None,
-        rope_theta=args.rope_theta,
-        use_bias=args.use_bias,
-        act_fun=args.act_fun,
-        tie_embeddings=args.tie_embeddings,
-        eps=args.eps,
-        key=key,
-    )
+    model = model_from_config(config=args, key=key)
     print("Num params", count_params(model))
     # Optimizer + schedular if any
     optim_init, optim_update = get_optim_by_name(name=args.optim)
@@ -243,39 +228,13 @@ def train(args):  # noqa: PLR0912, PLR0915
 if __name__ == "__main__":
     print(jax.devices(), jax.default_backend())
     parser = argparse.ArgumentParser(description="Train a Transformer LM")
+    # Data and seed
     parser.add_argument("--train_path", type=str, default="data/TinyStoriesV2-GPT4-train.npy")
     parser.add_argument("--valid_path", type=str, default="data/TinyStoriesV2-GPT4-valid.npy")
+    parser.add_argument("overrides", nargs="*", metavar="KEY=VALUE")
     parser.add_argument("--seed", type=int, default=42)
-    # Model
-    parser.add_argument("--vocab_size", type=int, default=10000)
-    parser.add_argument("--context_length", type=int, default=256)
-    parser.add_argument("--num_layers", type=int, default=4)
-    parser.add_argument("--d_model", type=int, default=512)
-    parser.add_argument("--num_heads", type=int, default=16)
-    parser.add_argument("--use_gqa", action="store_true", help="Use GQA or MQA")
-    parser.add_argument("--num_kv_heads", type=int, default=16, help=" MQA=1")
-    parser.add_argument("--d_ff", type=int, default=-1)
-    parser.add_argument("--rope_theta", type=float, default=10000)
-    parser.add_argument("--use_bias", action="store_true")
-    parser.add_argument("--act_fun", type=str, default="silu")
-    parser.add_argument("--tie_embeddings", action="store_true")
-    parser.add_argument("--eps", type=float, default=1e-6)
-    # Optim
-    parser.add_argument("--optim", type=str, default="adamw")
-    parser.add_argument("--lr", type=float, default=1e-4)
-    parser.add_argument("--beta_1", type=float, default=0.9)
-    parser.add_argument("--beta_2", type=float, default=0.95)
-    parser.add_argument("--decay", type=float, default=0.01)
-    parser.add_argument("--optim_eps", type=float, default=1e-6)
-    parser.add_argument("--use_lr_schedular", action="store_true")
-    parser.add_argument("--clip_grads", type=float, default=-1.0)
-    parser.add_argument("--lr_max", type=float, default=1e-3)
-    parser.add_argument("--lr_min", type=float, default=1e-4)
-    parser.add_argument("--t_warmup", type=float, default=10)
-    parser.add_argument("--t_final", type=float, default=40000)
-    # Training
-    parser.add_argument("--num_iterations", type=int, default=40000)
-    parser.add_argument("--batch_size", type=int, default=32)
+    # Model config
+    parser.add_argument("--config", type=str, default="tinyjxllm/configs/base_dense.toml")
     # Mixed Precision Training
     parser.add_argument("--precision", choices=["fp32", "fp16", "bfp16"], default="fp32")
     parser.add_argument("--scale", type=float, default=1024)
@@ -298,5 +257,15 @@ if __name__ == "__main__":
     parser.add_argument("--profile_start", type=int, default=10)
     parser.add_argument("--profile_iterations", type=int, default=10)
 
-    args = parser.parse_args()
+    cli_values = vars(parser.parse_args())
+    config_path = cli_values.pop("config")
+    with open(config_path, "rb") as f:
+        config_values = tomllib.load(f)
+    for override in cli_values.pop("overrides"):
+        key, sep, value = override.partition("=")
+        if sep and isinstance(config_values.get(key), str) and not value.startswith(("'", '"')):
+            config_values[key] = value
+        else:
+            config_values.update(tomllib.loads(override))
+    args = argparse.Namespace(**(config_values | cli_values))
     train(args=args)

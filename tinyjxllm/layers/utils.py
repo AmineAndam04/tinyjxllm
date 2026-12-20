@@ -66,3 +66,14 @@ def cast_tree_to_type(tree, dtype):
     return jax.tree.map(
         lambda x: x.astype(dtype) if jnp.issubdtype(x.dtype, jnp.floating) else x, tree
     )
+
+
+def get_padding_mask(S, seq_lengths):
+    indices = jnp.arange(S)[None, None, :]
+    mask = indices < seq_lengths[:, None, None]
+    return mask[:, None, :, :]
+
+
+def get_causal_mask(S):
+    mask = jnp.tril(jnp.ones((S, S), dtype=bool))
+    return mask[None, None, :, :]

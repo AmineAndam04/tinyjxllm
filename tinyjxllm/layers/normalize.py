@@ -25,3 +25,11 @@ class RMSNorm:
         ms = jnp.mean(x**2, axis=-1, keepdims=True)
         x = x * jax.lax.rsqrt(ms + self.eps) * self.gain.astype(jnp.float32)
         return x.astype(x_dtype)
+
+
+def l2_normalize(x, eps):
+    x_dtype = x.dtype
+    x = x.astype(jnp.float32)
+    ms = jnp.sum(x**2, axis=-1, keepdims=True)
+    x = x * jax.lax.rsqrt(ms + eps)
+    return x.astype(x_dtype)

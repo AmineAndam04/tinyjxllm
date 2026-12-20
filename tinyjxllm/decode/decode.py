@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 
 from tinyjxllm.common.load_data import load_list_of_text
-from tinyjxllm.common.load_model import REGISTRY_MODEL_LOAD
+from tinyjxllm.common.load_model import load_model
 from tinyjxllm.decode.cache import kv_cache_init
 from tinyjxllm.decode.sampling import RIGESTRY_SAMPLING
 from tinyjxllm.tokenizer.tokenizer import Tokenizer
@@ -105,7 +105,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_path", type=str)
     parser.add_argument("--prompt_path", type=str)
-    parser.add_argument("--model_type", type=str)
     parser.add_argument("--tokenizer_path", type=str, default="tinyjxllm/tokenizer/tinystories")
     parser.add_argument("--max_gen_toks", type=int, default=128)
     parser.add_argument(
@@ -114,14 +113,15 @@ if __name__ == "__main__":
     parser.add_argument("--temp", type=float, default=1.0)
     parser.add_argument("--top_k", type=int, default=100)
     parser.add_argument("--top_p", type=float, default=0.8)
+    parser.add_argument("--rope_max_seq_len", type=int, default=8192)
+
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
-    # Load model:
-    if args.model_type == "base_dense":
-        model, model_config = REGISTRY_MODEL_LOAD["base_dense"](
-            model_path=args.model_path, rope_max_seq_len=8192
-        )
+    # Load model
+    model, model_config = load_model(
+        model_path=args.model_path, rope_max_seq_len=args.rope_max_seq_len
+    )
     # Load eval data
     prompts = load_list_of_text(args.prompt_path)
     # Load tokenizer
