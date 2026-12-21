@@ -291,14 +291,14 @@ class LinearAttention:
             key = rearrange(self.w_key(x), "... seq (h d) -> ... h seq d ", h=self.num_heads)
         with jax.named_scope("value"):
             value = rearrange(self.w_value(x), "... seq (h d) -> ... h seq d ", h=self.num_heads)
+        # Feature map
+        query = self.feature_map(query)
+        key = self.feature_map(key)
+
         # QK norm
         if self.qk_normalize:
             query = l2_normalize(query, eps=self.eps)
             key = l2_normalize(key, eps=self.eps)
-
-        # Feature map
-        query = self.feature_map(query)
-        key = self.feature_map(key)
         if self.rope:
             if token_positions is None:
                 token_positions = jnp.arange(x.shape[-2])

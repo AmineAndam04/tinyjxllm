@@ -54,17 +54,25 @@ class Linear_KV_cache:
 def linear_kv_cache_init(model_config, num_prompts, dtype=jnp.float32):
     kv_accum_shape = (num_prompts, model_config.num_heads, model_config.d_key, model_config.d_key)
     k_accum = (num_prompts, model_config.num_heads, model_config.d_key)
+    if model_config.attn_type == "delta":
+        k_accum = None
+    else:
+        k_accum = None if not model_config.use_denominator else jnp.zeros(k_accum, dtype=dtype)
     return tuple(
         Linear_KV_cache(
             kv_accum=jnp.zeros(kv_accum_shape, dtype=dtype),
-            k_accum=None if not model_config.use_denominator else jnp.zeros(k_accum, dtype=dtype),
+            k_accum=k_accum,
             seq_pos=jnp.zeros((num_prompts,), dtype=jnp.int32),
         )
         for _ in range(model_config.num_layers)
     )
 
 
-RIGISTRY_CACHES = {"mha": mha_kv_cache_init, "linear": linear_kv_cache_init}
+RIGISTRY_CACHES = {
+    "mha": mha_kv_cache_init,
+    "linear": linear_kv_cache_init,
+    "delta": linear_kv_cache_init,
+}
 
 
 def kv_cache_init(model_config, num_prompts, dtype=jnp.float32):

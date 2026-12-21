@@ -5,7 +5,9 @@ import jax
 from jaxtyping import PRNGKeyArray
 
 from tinyjxllm.common.checkpoint import load_model_only
+from tinyjxllm.layers.delta_attn import DeltaLinearAttention
 from tinyjxllm.models.base_dense_model import TransformerLM
+from tinyjxllm.models.delta_dense_model import DeltaLinearTransformerLM
 from tinyjxllm.models.linear_dense_model import LinearTransformerLM
 
 
@@ -49,10 +51,33 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             tie_embeddings=config.tie_embeddings,
             key=jax.random.key(42) if key is None else key,
         )
+
+    elif config.model_type == "delta_dense":
+        model = DeltaLinearTransformerLM(
+            vocab_size=config.vocab_size,
+            context_length=config.context_length,
+            num_layers=config.num_layers,
+            d_model=config.d_model,
+            num_heads=config.num_heads,
+            d_ff=None if config.d_ff < 0 else config.d_ff,
+            feature_map=config.feature_map,
+            qk_normalize=config.qk_normalize,
+            sum_normalize=config.sum_normalize,
+            mode=config.mode,
+            num_chunks=config.num_chunks,
+            rope_theta=config.rope_theta,
+            rope_max_seq_len=rope_max_seq_len,
+            use_bias=config.use_bias,
+            act_fun=config.act_fun,
+            eps=config.eps,
+            tie_embeddings=config.tie_embeddings,
+            key=jax.random.key(42) if key is None else key,
+        )
+
     return model
 
 
-def load_base_dense(model_path, config, rope_max_seq_len):
+def load_base(model_path, config, rope_max_seq_len):
     model = model_from_config(config, rope_max_seq_len=rope_max_seq_len)
     model = load_model_only(path=model_path, model=model)
     config.d_key = config.d_model // config.num_heads
@@ -66,17 +91,20 @@ def load_model(model_path, rope_max_seq_len):
     )
 
 
-def load_linear_dense(model_path, config, rope_max_seq_len):
-    model = model_from_config(config, rope_max_seq_len=rope_max_seq_len)
-    model = load_model_only(path=model_path, model=model)
-    config.d_key = config.d_model // config.num_heads
-    return model, config
-
-
 def _load_config(model_path):
     with open(f"{model_path}/config.json", "r") as file:
         config = json.load(file)
     return SimpleNamespace(**config)
 
 
-REGISTRY_MODEL_LOAD = {"base_dense": load_base_dense, "linear_dense": load_linear_dense}
+def has_delta_attention(model):
+    return any(
+        isinstance(x, DeltaLinearAttention)
+        for x in jax.tree.leaves(
+            model,
+            is_leaf=lambda x: isinstance(x, DeltaLinearAttention),
+        )
+    )
+
+
+REGISTRY_MODEL_LOAD = {"base_dense": load_base, "linear_dense": load_base, "delta_dense": load_base}

@@ -1,0 +1,41 @@
+
+# Model
+model_type = "delta_dense"
+attn_type = "delta"
+vocab_size = 10000
+context_length = 256
+num_layers = 4
+d_model = 512
+num_heads = 16
+d_ff = -1
+rope_theta = 10000
+use_bias = false
+act_fun = "silu"
+tie_embeddings = false
+eps = 1e-6
+
+# Training
+optim = "adamw"
+lr = 1e-4
+beta_1 = 0.9
+beta_2 = 0.95
+decay = 0.01
+optim_eps = 1e-6
+use_lr_schedular = false
+clip_grads = false
+lr_max = 1e-3
+lr_min = 1e-4
+t_warmup = 10
+t_final = 40000
+
+# Training
+num_iterations = 40000
+batch_size = 32
+
+
+# Linear attention
+feature_map = "elu"
+qk_normalize = false
+sum_normalize = false
+mode = "chunkwise"
+num_chunks = 4

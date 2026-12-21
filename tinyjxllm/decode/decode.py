@@ -7,14 +7,16 @@ import jax
 import jax.numpy as jnp
 
 from tinyjxllm.common.load_data import load_list_of_text
-from tinyjxllm.common.load_model import load_model
+from tinyjxllm.common.load_model import has_delta_attention, load_model
 from tinyjxllm.decode.cache import kv_cache_init
 from tinyjxllm.decode.sampling import RIGESTRY_SAMPLING
 from tinyjxllm.tokenizer.tokenizer import Tokenizer
 
 
-def padding(lists_tokens, lengths, pad=0):
+def padding(lists_tokens, lengths, pad=0, num_chunks: int | None = None):
     max_length = max(lengths)
+    if num_chunks is not None:  # i use this for Delta version, because we use chunkwise for prefill
+        max_length += (-max_length) % num_chunks
     return [list_token + [pad] * (max_length - len(list_token)) for list_token in lists_tokens]
 
 
@@ -53,7 +55,8 @@ def decode(
     # Tokenize the prompts
     org_tokens = [list(tokenizer.encode(prompt))[-max_seq_len:] for prompt in prompts]
     prompts_lengths = [len(prompt) for prompt in org_tokens]
-    tokens = padding(org_tokens, prompts_lengths)
+    num_chunks = model_config.num_chunks if has_delta_attention(model) else None
+    tokens = padding(org_tokens, prompts_lengths, num_chunks=num_chunks)
 
     # KV cache initialization
     kv_caches = kv_cache_init(model_config=model_config, num_prompts=len(prompts))
