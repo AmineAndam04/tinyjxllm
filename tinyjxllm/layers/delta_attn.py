@@ -145,7 +145,7 @@ def delta_linear_attention_chunkwise(
 
 
 @auto_pytree_with_keys(
-    children=("w_query", "w_key", "w_value", "w_output", "w_beta", "rope"),
+    children=("w_query", "w_key", "w_value", "w_output", "beta", "rope"),
     aux_data=(
         "d_model",
         "num_heads",
@@ -173,7 +173,7 @@ class DeltaLinearAttention:
         rope: RoPE | None = None,
         *,
         feature_map: None | str = None,
-        qk_normalize: bool = False,
+        qk_normalize: bool = True,
         sum_normalize: bool = False,
         mode: str = "chunkwise",
         num_chunks: int = 4,
@@ -208,9 +208,7 @@ class DeltaLinearAttention:
         self.w_output = Linear(
             in_features=d_model, out_features=d_model, use_bias=use_bias, key=key4
         )
-        self.w_beta = Linear(
-            in_features=d_model, out_features=num_heads, use_bias=use_bias, key=key5
-        )
+        self.beta = Linear(in_features=d_model, out_features=num_heads, use_bias=use_bias, key=key5)
         self.mode = mode
         match mode:
             case "sequential":
@@ -239,7 +237,7 @@ class DeltaLinearAttention:
         with jax.named_scope("value"):
             value = rearrange(self.w_value(x), "... seq (h d) -> ... h seq d ", h=self.num_heads)
         with jax.named_scope("beta"):
-            beta = rearrange(self.w_beta(x), "... seq h -> ... h seq", h=self.num_heads)
+            beta = rearrange(self.beta(x), "... seq h -> ... h seq", h=self.num_heads)
             beta = jax.nn.sigmoid(beta)[..., None]
 
         # Feature map

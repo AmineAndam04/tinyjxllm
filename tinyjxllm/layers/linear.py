@@ -1,6 +1,7 @@
 import math
 
 import jax
+import jax.numpy as jnp
 from jaxtyping import Array, PRNGKeyArray
 
 from tinyjxllm.layers.base import auto_pytree_with_keys
@@ -8,9 +9,6 @@ from tinyjxllm.layers.init import initialize
 from tinyjxllm.layers.utils import find_d_ff_
 
 ACT_FUN = {"silu": jax.nn.silu, "relu": jax.nn.relu}
-
-# TODO: check the uniform, and constant
-# TODO: check other initializers
 
 
 @auto_pytree_with_keys(
@@ -80,3 +78,60 @@ class FeedForward:
 
     def __call__(self, x: Array) -> Array:
         return self.w2(self.act_fun(self.w1(x)) * self.w3(x))
+
+
+@auto_pytree_with_keys(
+    children=("weight",),
+    aux_data=("d_model", "kernel_size"),
+)
+class ShortConvolution:
+
+    def __init__(
+        self,
+        d_model: int,
+        kernel_size: int = 4,
+        *,
+        key: PRNGKeyArray,
+    ):
+        self.d_model = d_model
+        self.kernel_size = kernel_size
+        self.weight = initialize(
+            init_name="symmetric_uniform",
+            key=key,
+            shape=(kernel_size, 1, d_model),
+            init_param=kernel_size**-0.5,
+        )
+
+    def __call__(
+        self,
+        x: Array,
+        conv_cache: Array | None = None,
+        prefill: bool = False,
+        seq_lengths: Array | None = None,
+    ):
+        decoding = conv_cache is not None and not prefill
+        if decoding:
+            x = jnp.concatenate((conv_cache, x), axis=1)
+
+        out = jax.lax.conv_general_dilated(
+            lhs=x,
+            rhs=self.weight.astype(x.dtype),
+            window_strides=(1,),
+            padding=((self.kernel_size - 1, 0),),
+            dimension_numbers=("NWC", "WIO", "NWC"),
+            feature_group_count=self.d_model,
+        )
+
+        if decoding:
+            return out[:, -1:, :], x[:, 1:, :]
+
+        if prefill:
+            B, S, _ = x.shape
+            if seq_lengths is None:
+                seq_lengths = jnp.full((B,), S, dtype=jnp.int32)
+            history = self.kernel_size - 1
+            indices = seq_lengths[:, None] - history + jnp.arange(history)
+            tail = x[jnp.arange(B)[:, None], jnp.maximum(indices, 0)]
+            conv_cache = jnp.where(indices[..., None] >= 0, tail, 0)
+
+        return out, conv_cache

@@ -6,8 +6,10 @@ from jaxtyping import PRNGKeyArray
 
 from tinyjxllm.common.checkpoint import load_model_only
 from tinyjxllm.layers.delta_attn import DeltaLinearAttention
+from tinyjxllm.layers.gated_delta_attn import GatedDeltaLinearAttention
 from tinyjxllm.models.base_dense_model import TransformerLM
 from tinyjxllm.models.delta_dense_model import DeltaLinearTransformerLM
+from tinyjxllm.models.gated_delta_dense_model import GatedDeltaLinearTransformerLM
 from tinyjxllm.models.linear_dense_model import LinearTransformerLM
 
 
@@ -73,6 +75,28 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             tie_embeddings=config.tie_embeddings,
             key=jax.random.key(42) if key is None else key,
         )
+    elif config.model_type == "gated_delta_dense":
+        model = GatedDeltaLinearTransformerLM(
+            vocab_size=config.vocab_size,
+            context_length=config.context_length,
+            num_layers=config.num_layers,
+            d_model=config.d_model,
+            num_heads=config.num_heads,
+            d_ff=None if config.d_ff < 0 else config.d_ff,
+            feature_map=config.feature_map,
+            kernel_size=config.kernel_size,
+            qk_normalize=config.qk_normalize,
+            sum_normalize=config.sum_normalize,
+            mode=config.mode,
+            num_chunks=config.num_chunks,
+            rope_theta=config.rope_theta,
+            rope_max_seq_len=rope_max_seq_len,
+            use_bias=config.use_bias,
+            act_fun=config.act_fun,
+            eps=config.eps,
+            tie_embeddings=config.tie_embeddings,
+            key=jax.random.key(42) if key is None else key,
+        )
 
     return model
 
@@ -98,13 +122,19 @@ def _load_config(model_path):
 
 
 def has_delta_attention(model):
+    delta_types = (DeltaLinearAttention, GatedDeltaLinearAttention)
     return any(
-        isinstance(x, DeltaLinearAttention)
+        isinstance(x, delta_types)
         for x in jax.tree.leaves(
             model,
-            is_leaf=lambda x: isinstance(x, DeltaLinearAttention),
+            is_leaf=lambda x: isinstance(x, delta_types),
         )
     )
 
 
-REGISTRY_MODEL_LOAD = {"base_dense": load_base, "linear_dense": load_base, "delta_dense": load_base}
+REGISTRY_MODEL_LOAD = {
+    "base_dense": load_base,
+    "linear_dense": load_base,
+    "delta_dense": load_base,
+    "gated_delta_dense": load_base,
+}

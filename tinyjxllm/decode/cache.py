@@ -68,10 +68,38 @@ def linear_kv_cache_init(model_config, num_prompts, dtype=jnp.float32):
     )
 
 
+# Gated delta
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class Gated_Delta_KV_cache:
+    kv_accum: Array
+    seq_pos: Array
+    q_conv_cache: Array
+    k_conv_cache: Array
+    v_conv_cache: Array
+
+
+def gated_delta_kv_cache_init(model_config, num_prompts, dtype=jnp.float32):
+    D = model_config.d_key
+    kv_accum_shape = (num_prompts, model_config.num_heads, D, D)
+    conv_cache_shape = (num_prompts, model_config.kernel_size - 1, model_config.d_model)
+    return tuple(
+        Gated_Delta_KV_cache(
+            kv_accum=jnp.zeros(kv_accum_shape, dtype=jnp.float32),
+            seq_pos=jnp.zeros((num_prompts,), dtype=jnp.int32),
+            q_conv_cache=jnp.zeros(conv_cache_shape, dtype=dtype),
+            k_conv_cache=jnp.zeros(conv_cache_shape, dtype=dtype),
+            v_conv_cache=jnp.zeros(conv_cache_shape, dtype=dtype),
+        )
+        for _ in range(model_config.num_layers)
+    )
+
+
 RIGISTRY_CACHES = {
     "mha": mha_kv_cache_init,
     "linear": linear_kv_cache_init,
     "delta": linear_kv_cache_init,
+    "gated_delta": gated_delta_kv_cache_init,
 }
 
 
