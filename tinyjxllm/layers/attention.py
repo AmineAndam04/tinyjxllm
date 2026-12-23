@@ -11,7 +11,7 @@ from tinyjxllm.layers.linear import Linear
 
 @auto_pytree_with_keys(
     children=("w_query", "w_key", "w_value", "w_output", "rope"),
-    aux_data=("d_model", "num_heads", "num_kv_heads", "use_bias"),
+    aux_data=("d_model", "num_heads", "num_kv_heads", "use_bias", "local_window_size"),
 )
 class SelfAttention:
     """
@@ -23,6 +23,7 @@ class SelfAttention:
         d_model: int,
         num_heads: int,
         num_kv_heads: int,
+        local_window_size: int | None = None,
         use_bias: bool = False,
         rope: RoPE | None = None,
         *,
@@ -35,6 +36,7 @@ class SelfAttention:
         self.d_model = d_model
         self.num_heads = num_heads
         self.num_kv_heads = num_kv_heads
+        self.local_window_size = local_window_size
         self.use_bias = use_bias
         self.rope = rope
         d_h = d_model // num_heads
@@ -87,6 +89,7 @@ class SelfAttention:
                     key=key,
                     value=value,
                     is_causal=True,
+                    local_window_size=self.local_window_size,
                     query_seq_lengths=seq_lengths,
                     key_value_seq_lengths=seq_lengths,
                     # implementation="cudnn",

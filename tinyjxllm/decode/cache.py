@@ -4,6 +4,8 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array
 
+from tinyjxllm.common.utils import _get_local_window_size
+
 
 # KV cache for MHA
 @jax.tree_util.register_dataclass
@@ -19,19 +21,27 @@ class KV_cache:
 
     def update(self, k, v, seq_lengths=None):
         batch_size, seq_len = k.shape[:2]
-        context_length = self.k_cache.shape[1]
+        window_size = self.k_cache.shape[1]
         batch_idx = jnp.arange(batch_size)[:, None]
-        seq_idx = (jnp.arange(seq_len) + self.seq_pos[:, None]) % context_length
+        seq_idx = jnp.arange(seq_len)
+        end = seq_len if seq_lengths is None else seq_lengths[:, None]
+        keep = (seq_idx >= end - window_size) & (seq_idx < end)
+        seq_idx = (self.seq_pos[:, None] + seq_idx) % window_size
+        seq_idx = jnp.where(keep, seq_idx, window_size)
         return KV_cache(
-            k_cache=self.k_cache.at[batch_idx, seq_idx].set(k),
-            v_cache=self.v_cache.at[batch_idx, seq_idx].set(v),
+            k_cache=self.k_cache.at[batch_idx, seq_idx].set(k, mode="drop"),
+            v_cache=self.v_cache.at[batch_idx, seq_idx].set(v, mode="drop"),
             seq_pos=self.seq_pos + (seq_len if seq_lengths is None else seq_lengths),
         )
 
 
 def mha_kv_cache_init(model_config, num_prompts, dtype=jnp.float32):
     num_kv_heads = model_config.num_kv_heads if model_config.use_gqa else model_config.num_heads
-    shape = (num_prompts, model_config.context_length, num_kv_heads, int(model_config.d_key))
+    window_size = _get_local_window_size(
+        model_config.context_length, model_config.local_window_fraction
+    )
+    window_size = model_config.context_length if window_size is None else window_size
+    shape = (num_prompts, window_size, num_kv_heads, int(model_config.d_key))
     return tuple(
         KV_cache(
             k_cache=jnp.zeros(shape, dtype=dtype),

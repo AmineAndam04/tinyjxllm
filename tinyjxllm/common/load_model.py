@@ -5,6 +5,7 @@ import jax
 from jaxtyping import PRNGKeyArray
 
 from tinyjxllm.common.checkpoint import load_model_only
+from tinyjxllm.common.utils import _get_local_window_size
 from tinyjxllm.layers.delta_attn import DeltaLinearAttention
 from tinyjxllm.layers.gated_delta_attn import GatedDeltaLinearAttention
 from tinyjxllm.models.base_dense_model import TransformerLM
@@ -15,6 +16,8 @@ from tinyjxllm.models.linear_dense_model import LinearTransformerLM
 
 def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len: int | None = None):
     if config.model_type == "base_dense":
+        assert 0 < config.local_window_fraction <= 1
+        window_size = _get_local_window_size(config.context_length, config.local_window_fraction)
         model = TransformerLM(
             vocab_size=config.vocab_size,
             context_length=config.context_length,
@@ -22,6 +25,7 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             d_model=config.d_model,
             num_heads=config.num_heads,
             num_kv_heads=config.num_kv_heads if config.use_gqa else config.num_heads,
+            local_window_size=None if window_size is None else window_size - 1,
             d_ff=None if config.d_ff < 0 else config.d_ff,
             rope_theta=config.rope_theta,
             rope_max_seq_len=rope_max_seq_len,
