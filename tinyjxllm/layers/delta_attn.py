@@ -30,7 +30,7 @@ def delta_linear_attention_sequential(
     assert query.shape == key.shape == value.shape
     B, H, S, D = query.shape
     kv_accum = (
-        jnp.zeros((B, H, D, D), dtype=jnp.float32) if uwk_accum is None else uwk_accum.kv_accum
+        jnp.zeros((B, H, D, D), dtype=input_dtype) if uwk_accum is None else uwk_accum.kv_accum
     )
     xs = (query, key, value, beta)
     xs = jax.tree.map(lambda x: jnp.moveaxis(x, -2, 0), xs)
@@ -38,15 +38,24 @@ def delta_linear_attention_sequential(
     def linear_attn_step(carry, x):
         qt, kt, vt, bt = x
         kv_accum = carry
-        delta = bt * (vt - jnp.einsum("... a b, ... b -> ... a", kv_accum, kt))
-        kv_accum = kv_accum + jnp.einsum("... a, ... b-> ... a b", delta, kt)
-        ot = jnp.einsum(
-            "... a b, ... b -> ... a",
-            kv_accum,
-            qt,
+        delta = bt * (
+            vt
+            - jnp.einsum(
+                "... a b, ... b -> ... a",
+                kv_accum,
+                kt,
+                precision=precision,
+                preferred_element_type=jnp.float32,
+            ).astype(input_dtype)
+        )
+        kv_accum = kv_accum + jnp.einsum(
+            "... a, ... b-> ... a b",
+            delta,
+            kt,
             precision=precision,
             preferred_element_type=jnp.float32,
-        )
+        ).astype(input_dtype)
+        ot = jnp.einsum("... a b, ... b -> ... a", kv_accum, qt)
         return kv_accum, ot.astype(input_dtype)
 
     kv_accum, out = jax.lax.scan(linear_attn_step, kv_accum, xs)
@@ -79,8 +88,8 @@ def delta_linear_attention_chunkwise(
     assert S % num_chunks == 0
     if seq_lengths is not None:
         mask = get_padding_mask(S=S, seq_lengths=seq_lengths).swapaxes(-1, -2)
-        beta = jnp.where(mask, beta, 0.0)
-        query = jnp.where(mask, query, 0.0)
+        beta = jnp.where(mask, beta, 0.0).astype(input_dtype)
+        query = jnp.where(mask, query, 0.0).astype(input_dtype)
     query, key, value = jax.tree.map(
         lambda x: x.reshape(B, H, num_chunks, S // num_chunks, D), (query, key, value)
     )
@@ -94,21 +103,23 @@ def delta_linear_attention_chunkwise(
         preferred_element_type=jnp.float32,
     )
     rhs = beta.astype(jnp.float32) * jnp.eye(S // num_chunks, dtype=jnp.float32)
-    T = jax.lax.linalg.triangular_solve(bkk, rhs, left_side=True, lower=True, unit_diagonal=True)
+    T = jax.lax.linalg.triangular_solve(
+        bkk, rhs, left_side=True, lower=True, unit_diagonal=True
+    ).astype(input_dtype)
     W = jnp.einsum(
         " ... a b, ... b c -> ... a c",
         T,
         key,
         precision=precision,
         preferred_element_type=jnp.float32,
-    )
+    ).astype(input_dtype)
     U = jnp.einsum(
         " ... a b, ... b c -> ... a c",
         T,
         value,
         precision=precision,
         preferred_element_type=jnp.float32,
-    )
+    ).astype(input_dtype)
 
     # Compute hidden states
     def hidden_state_step(carry, x):
@@ -117,7 +128,7 @@ def delta_linear_attention_chunkwise(
         new_carry = carry + jnp.einsum("... a b, ... a c -> ... b c", uws, kt)
         return new_carry, (carry, uws)
 
-    init = jnp.zeros((B, H, D, D), dtype=jnp.float32)
+    init = jnp.zeros((B, H, D, D), dtype=input_dtype)
     xs = jax.tree.map(lambda x: jnp.moveaxis(x, -3, 0), (key, U, W))
     last_hidden_state, (hidden_states, uws) = jax.lax.scan(hidden_state_step, init, xs)
     hidden_states = jnp.moveaxis(hidden_states, 0, -3)
@@ -129,12 +140,12 @@ def delta_linear_attention_chunkwise(
         key,
         precision=precision,
         preferred_element_type=jnp.float32,
-    )
+    ).astype(input_dtype)
     qk = jnp.tril(qk)
     qkuws = jnp.einsum(" ... a b, ... b c -> ... a c", qk, uws)
     qs = jnp.einsum("... a b, ... c b -> ... a c", query, hidden_states)
     out = qs + qkuws
-    out = out.reshape(B, H, S, D).astype(input_dtype)
+    out = out.reshape(B, H, S, D)
     if return_hidden_state:
         return out, Linear_KV_cache(
             kv_accum=last_hidden_state,

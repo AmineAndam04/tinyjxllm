@@ -31,8 +31,8 @@ def linear_attention_sequential(
     assert query.shape == key.shape == value.shape
     B, H, S, D = query.shape
     if kvk_accum is None:
-        kv_accum = jnp.zeros((B, H, D, D), dtype=jnp.float32)
-        k_accum = None if not use_denominator else jnp.zeros((B, H, D), dtype=jnp.float32)
+        kv_accum = jnp.zeros((B, H, D, D), dtype=input_dtype)
+        k_accum = None if not use_denominator else jnp.zeros((B, H, D), dtype=input_dtype)
     else:
         kv_accum, k_accum = kvk_accum.kv_accum, kvk_accum.k_accum
     hidden_state = (kv_accum, k_accum)
@@ -42,10 +42,18 @@ def linear_attention_sequential(
     def linear_attn_step(carry, x):
         qt, kt, vt = x
         kv_accum, k_accum = carry
-        kv_accum = kv_accum + jnp.einsum("... a, ... b-> ... a b", kt, vt)
-        k_accum = None if not use_denominator else (k_accum + kt)
-        # TODO: accumulation and division types should match parallel version
-        # for better benchmarking
+        kv_accum = kv_accum + jnp.einsum(
+            "... a, ... b-> ... a b",
+            kt,
+            vt,
+            precision=precision,
+            preferred_element_type=jnp.float32,
+        ).astype(input_dtype)
+        k_accum = (
+            None
+            if not use_denominator
+            else (k_accum.astype(jnp.float32) + kt.astype(jnp.float32)).astype(input_dtype)
+        )
         ot = jnp.einsum(
             "... a, ... a b -> ... b",
             qt,
@@ -54,7 +62,14 @@ def linear_attention_sequential(
             preferred_element_type=jnp.float32,
         )
         if use_denominator:
-            ot = ot / (jnp.einsum("... a, ... a -> ...", qt, k_accum) + eps)[..., None]
+            denominator = eps + jnp.einsum(
+                "... a, ... a -> ...",
+                qt.astype,
+                k_accum,
+                precision=precision,
+                preferred_element_type=jnp.float32,
+            )
+            ot = ot / (denominator + eps)[..., None]
         return (kv_accum, k_accum), ot.astype(input_dtype)
 
     hidden_state, out = jax.lax.scan(linear_attn_step, hidden_state, xs)
@@ -67,7 +82,6 @@ def linear_attention_sequential(
         )
 
 
-#! No need to add a custom mask to argument, i will use linear_attention_sequential during decoding
 def linear_attention_chunkwise(
     query: Array,
     key: Array,
