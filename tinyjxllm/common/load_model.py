@@ -10,7 +10,10 @@ from tinyjxllm.layers.delta_attn import DeltaLinearAttention
 from tinyjxllm.layers.gated_delta_attn import GatedDeltaLinearAttention
 from tinyjxllm.models.base_dense_model import TransformerLM
 from tinyjxllm.models.delta_dense_model import DeltaLinearTransformerLM
-from tinyjxllm.models.gated_delta_dense_model import GatedDeltaLinearTransformerLM
+from tinyjxllm.models.gated_delta_dense_model import (
+    GatedDeltaLinearTransformerLM,
+)
+from tinyjxllm.models.hybrid_dense_model import HybdirdTransformerLM
 from tinyjxllm.models.linear_dense_model import LinearTransformerLM
 
 
@@ -101,6 +104,37 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             tie_embeddings=config.tie_embeddings,
             key=jax.random.key(42) if key is None else key,
         )
+    if config.model_type == "hybrid":
+        assert 0 < config.local_window_fraction <= 1
+        window_size = _get_local_window_size(config.context_length, config.local_window_fraction)
+        use_denominator = False if config.mode == "chunkwise" else config.use_denominator
+        model = HybdirdTransformerLM(
+            vocab_size=config.vocab_size,
+            context_length=config.context_length,
+            num_layers=config.num_layers,
+            d_model=config.d_model,
+            num_heads=config.num_heads,
+            num_kv_heads=config.num_kv_heads if config.use_gqa else config.num_heads,
+            local_window_size=None if window_size is None else window_size - 1,
+            d_ff=None if config.d_ff < 0 else config.d_ff,
+            primary_attn=config.primary_attn,
+            secondary_attn=config.secondary_attn,
+            secondary_attn_every=config.secondary_attn_every,
+            feature_map=config.feature_map,
+            kernel_size=config.kernel_size,
+            qk_normalize=config.qk_normalize,
+            sum_normalize=config.sum_normalize,
+            use_denominator=use_denominator,
+            mode=config.mode,
+            num_chunks=config.num_chunks,
+            rope_theta=config.rope_theta,
+            rope_max_seq_len=rope_max_seq_len,
+            use_bias=config.use_bias,
+            act_fun=config.act_fun,
+            eps=config.eps,
+            tie_embeddings=config.tie_embeddings,
+            key=jax.random.key(42) if key is None else key,
+        )
 
     return model
 
@@ -141,4 +175,5 @@ REGISTRY_MODEL_LOAD = {
     "linear_dense": load_base,
     "delta_dense": load_base,
     "gated_delta_dense": load_base,
+    "hybrid": load_base,
 }

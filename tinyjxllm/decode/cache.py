@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -35,7 +36,8 @@ class KV_cache:
         )
 
 
-def mha_kv_cache_init(model_config, num_prompts, dtype=jnp.float32):
+def mha_kv_cache_init(model_config, num_prompts, dtype=jnp.float32, num_layers: int | None = None):
+    num_layers = model_config.num_layers if num_layers is None else num_layers
     num_kv_heads = model_config.num_kv_heads if model_config.use_gqa else model_config.num_heads
     window_size = _get_local_window_size(
         model_config.context_length, model_config.local_window_fraction
@@ -48,7 +50,7 @@ def mha_kv_cache_init(model_config, num_prompts, dtype=jnp.float32):
             v_cache=jnp.zeros(shape, dtype=dtype),
             seq_pos=jnp.zeros((num_prompts,), dtype=jnp.int32),
         )
-        for _ in range(model_config.num_layers)
+        for _ in range(num_layers)
     )
 
 
@@ -61,20 +63,29 @@ class Linear_KV_cache:
     seq_pos: Array
 
 
-def linear_kv_cache_init(model_config, num_prompts, dtype=jnp.float32):
-    kv_accum_shape = (num_prompts, model_config.num_heads, model_config.d_key, model_config.d_key)
-    k_accum = (num_prompts, model_config.num_heads, model_config.d_key)
-    if model_config.attn_type == "delta":
-        k_accum = None
-    else:
-        k_accum = None if not model_config.use_denominator else jnp.zeros(k_accum, dtype=dtype)
+def linear_kv_cache_init(
+    model_config,
+    num_prompts,
+    dtype=jnp.float32,
+    num_layers: int | None = None,
+    *,
+    use_denominator: bool | None = None,
+):
+    num_layers = model_config.num_layers if num_layers is None else num_layers
+    if use_denominator is None:
+        use_denominator = model_config.mode != "chunkwise" and model_config.use_denominator
+
+    D = model_config.d_key
+    kv_accum_shape = (num_prompts, model_config.num_heads, D, D)
+    k_accum_shape = (num_prompts, model_config.num_heads, D)
+
     return tuple(
         Linear_KV_cache(
             kv_accum=jnp.zeros(kv_accum_shape, dtype=dtype),
-            k_accum=k_accum,
+            k_accum=jnp.zeros(k_accum_shape, dtype=dtype) if use_denominator else None,
             seq_pos=jnp.zeros((num_prompts,), dtype=jnp.int32),
         )
-        for _ in range(model_config.num_layers)
+        for _ in range(num_layers)
     )
 
 
@@ -89,7 +100,10 @@ class Gated_Delta_KV_cache:
     v_conv_cache: Array
 
 
-def gated_delta_kv_cache_init(model_config, num_prompts, dtype=jnp.float32):
+def gated_delta_kv_cache_init(
+    model_config, num_prompts, dtype=jnp.float32, num_layers: int | None = None
+):
+    num_layers = model_config.num_layers if num_layers is None else num_layers
     D = model_config.d_key
     kv_accum_shape = (num_prompts, model_config.num_heads, D, D)
     conv_cache_shape = (num_prompts, model_config.kernel_size - 1, model_config.d_model)
@@ -101,15 +115,31 @@ def gated_delta_kv_cache_init(model_config, num_prompts, dtype=jnp.float32):
             k_conv_cache=jnp.zeros(conv_cache_shape, dtype=dtype),
             v_conv_cache=jnp.zeros(conv_cache_shape, dtype=dtype),
         )
-        for _ in range(model_config.num_layers)
+        for _ in range(num_layers)
+    )
+
+
+def hybird_kv_cache_init(model_config, num_prompts, dtype):
+    return tuple(
+        [
+            RIGISTRY_CACHES[
+                (
+                    model_config.secondary_attn
+                    if (i + 1) % model_config.secondary_attn_every == 0
+                    else model_config.primary_attn
+                )
+            ](model_config, num_prompts, dtype, num_layers=1)[0]
+            for i in range(model_config.num_layers)
+        ]
     )
 
 
 RIGISTRY_CACHES = {
     "mha": mha_kv_cache_init,
     "linear": linear_kv_cache_init,
-    "delta": linear_kv_cache_init,
+    "delta": partial(linear_kv_cache_init, use_denominator=False),
     "gated_delta": gated_delta_kv_cache_init,
+    "hybrid": hybird_kv_cache_init,
 }
 
 
