@@ -24,7 +24,7 @@ include = ["tinyjxllm", "tinyjxllm.*"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "PL"]
-ignore = ["PLR0402","B905","PLC0415"]
+ignore = ["PLR0402", "B905", "PLC0415", "PLR0913"]
 [tool.ruff.lint.pylint]
 max-args = 10
 

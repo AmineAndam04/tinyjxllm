@@ -27,9 +27,10 @@ from tinyjxllm.common.load_model import model_from_config
 from tinyjxllm.common.logger import Logger
 from tinyjxllm.common.loss import cross_entropy_loss
 from tinyjxllm.common.scheduler import cosine_annealing
+from tinyjxllm.evals.evals import evaluate_tasks, prepare_tasks
 from tinyjxllm.layers.utils import cast_tree_to_type, cost_memory_analysis, count_params
-from tinyjxllm.models.base_dense_model import TransformerLM
 from tinyjxllm.optim.optim import get_optim_by_name
+from tinyjxllm.tokenizer.tokenizer import Tokenizer
 
 DTYPES = {"fp32": jnp.float32, "fp16": jnp.float16, "bfp16": jnp.bfloat16}
 
@@ -41,9 +42,9 @@ def train(args):  # noqa: PLR0912, PLR0915
     # Logger
     run_name = f"{args.run_name}_{datetime.now():%Y-%m-%d_%H-%M-%S}"
     logger = Logger(args, run_name)
-    # Import data
+    # Import train data
     train_data = np.load(args.train_path, mmap_mode="r")
-    valid_data = np.load(args.valid_path, mmap_mode="r")
+
     print("Tokens in training data: ", len(train_data))
     # Model
     model = model_from_config(config=args, key=key)
@@ -103,14 +104,59 @@ def train(args):  # noqa: PLR0912, PLR0915
                 model, optim_state = optim_update(model=model, grad=grads, state=optim_state)
         return model, optim_state, (loss, grad_norm, finite)
 
+    # Evals
+
     @partial(jax.profiler.annotate_function, name="evaluate_step")
-    def evaluate_step(model, val_data):
+    def evaluate_step_lazy(model, val_data):
         total, count = 0.0, 0
         for x, y in iterate_eval_data(val_data, args.batch_size, args.context_length):
             total += (loss_fn(model, x, y) / mpt_scale) * x.size
             count += x.size
         return float(total) / count
 
+    @jax.jit
+    def evaluate_step_full(model, valid_data):
+        def cond_fun(val):
+            return val[0] + args.batch_size * args.context_length < len(valid_data)
+
+        def body_fun(val):
+            i, total, count = val
+            window = jax.lax.dynamic_slice_in_dim(
+                valid_data,
+                start_index=i,
+                slice_size=args.batch_size * args.context_length + 1,
+            )
+            x = window[:-1].reshape(args.batch_size, args.context_length)
+            y = window[1:].reshape(args.batch_size, args.context_length)
+            loss = loss_fn(model, x, y) / mpt_scale
+            return (
+                i + args.batch_size * args.context_length,
+                total + loss * x.size,
+                count + x.size,
+            )
+
+        i, total, count = 0, 0.0, 0
+        if args.batch_size * args.context_length < len(valid_data):
+            i, total, count = jax.lax.while_loop(cond_fun, body_fun, (i, total, count))
+        remaining = (len(valid_data) - 1) % (args.batch_size * args.context_length)
+        remaining -= remaining % args.context_length
+        if remaining:
+            window = jax.lax.dynamic_slice_in_dim(valid_data, i, remaining + 1)
+            x = window[:-1].reshape(-1, args.context_length)
+            y = window[1:].reshape(-1, args.context_length)
+            loss = loss_fn(model, x, y) / mpt_scale
+            total += loss * x.size
+            count += x.size
+        return total / count
+
+    if args.lazy_load:
+        valid_data = np.load(args.valid_path, mmap_mode="r")
+        evaluate_step = evaluate_step_lazy
+    else:
+        valid_data = jnp.array(np.load(args.valid_path)).astype(jnp.int32)
+        evaluate_step = evaluate_step_full
+    if args.eval_tasks:
+        datasets = prepare_tasks(Tokenizer(args.tokenizer_path), args)
     tracing = False
     if args.profile:
         profile_end = args.profile_start + args.profile_iterations - 1
@@ -194,7 +240,13 @@ def train(args):  # noqa: PLR0912, PLR0915
                 jax.block_until_ready((model, optim_state))
             eval_start = time.perf_counter()
             val_loss = evaluate_step(model, valid_data)
-            logger.log("val/loss", val_loss, t)
+            logger.log("val/loss", float(val_loss), t)
+            if args.eval_tasks:
+                results = evaluate_tasks(model, datasets, args)
+                for task in args.eval_tasks:
+                    for metric, val in results[task].items():
+                        logger.log(f"val/{task}_{metric}", float(val), t)
+
             eval_end = time.perf_counter()
             window_start += eval_end - eval_start
         # Save checkpoint
@@ -213,6 +265,11 @@ def train(args):  # noqa: PLR0912, PLR0915
     # Final eval and checkpointing
     val_loss = evaluate_step(model, valid_data)
     logger.log("val/loss", val_loss, args.num_iterations + 1)
+    if args.eval_tasks:
+        results = evaluate_tasks(model, datasets, args)
+        for task in args.eval_tasks:
+            for metric, val in results[task].items():
+                logger.log(f"val/{task}_{metric}", float(val), args.num_iterations + 1)
     save_checkpoint(
         path=logger.log_dir,
         model=model,
@@ -248,6 +305,10 @@ if __name__ == "__main__":
     parser.add_argument("--log_every", type=int, default=20)
     # Eval
     parser.add_argument("--eval_every", type=int, default=100)
+    parser.add_argument("--lazy_load", action="store_true")
+    parser.add_argument("--eval_tasks", nargs="+", type=str, default=["arc_easy", "lambada"])
+    parser.add_argument("--tokenizer_path", type=str, default="tinyjxllm/tokenizer/tinystories")
+    parser.add_argument("--stride", type=int, default=256)
     # SAVE
     parser.add_argument("--save_path", type=str, default="runs")
     parser.add_argument("--params_only", action=argparse.BooleanOptionalAction, default=True)
