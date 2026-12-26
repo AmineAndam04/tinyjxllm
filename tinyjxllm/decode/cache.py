@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from functools import partial
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -120,18 +121,32 @@ def gated_delta_kv_cache_init(
 
 
 def hybird_kv_cache_init(model_config, num_prompts, dtype):
-    return tuple(
-        [
-            RIGISTRY_CACHES[
-                (
-                    model_config.secondary_attn
-                    if (i + 1) % model_config.secondary_attn_every == 0
-                    else model_config.primary_attn
-                )
-            ](model_config, num_prompts, dtype, num_layers=1)[0]
-            for i in range(model_config.num_layers)
-        ]
-    )
+    caches = []
+    for i in range(model_config.num_layers):
+        is_secondary = (i + 1) % model_config.secondary_attn_every == 0
+        attn_type = model_config.secondary_attn if is_secondary else model_config.primary_attn
+        cache_config = model_config
+
+        if attn_type == "mha":
+            cache_config = SimpleNamespace(**vars(model_config))
+            cache_config.num_kv_heads = (
+                model_config.secondary_num_kv_heads
+                if is_secondary
+                else model_config.primary_num_kv_heads
+            )
+            cache_config.use_gqa = (
+                model_config.secondary_use_gqa if is_secondary else model_config.primary_use_gqa
+            )
+            cache_config.local_window_fraction = (
+                model_config.secondary_local_window_fraction
+                if is_secondary
+                else model_config.primary_local_window_fraction
+            )
+
+        (cache,) = RIGISTRY_CACHES[attn_type](cache_config, num_prompts, dtype, num_layers=1)
+        caches.append(cache)
+
+    return tuple(caches)
 
 
 RIGISTRY_CACHES = {

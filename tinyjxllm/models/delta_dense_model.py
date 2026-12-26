@@ -104,6 +104,7 @@ class DeltaLinearTransformerLM:
         sum_normalize: bool = False,
         mode: str = "chunkwise",
         num_chunks: int = 4,
+        use_rope: bool = True,
         rope_theta: float = 10000.0,
         rope_max_seq_len: int | None = None,
         use_bias: bool = False,
@@ -116,8 +117,9 @@ class DeltaLinearTransformerLM:
         keys = jax.random.split(key, num_layers + 2)
         self.context_length = context_length
         rope_max_seq_len = context_length if rope_max_seq_len is None else rope_max_seq_len
-
-        rope = RoPE(theta=rope_theta, d_h=d_model // num_heads, max_seq_len=rope_max_seq_len)
+        rope = None
+        if use_rope:
+            rope = RoPE(theta=rope_theta, d_h=d_model // num_heads, max_seq_len=rope_max_seq_len)
         self.token_embeddings = Embedding(vocab_size, d_model, key=keys[0])
         self.blocks = tuple(
             DeltaAttentionBlock(

@@ -32,8 +32,10 @@ class HybdirdTransformerLM:
         num_layers: int,
         d_model: int,
         num_heads: int,
-        num_kv_heads: int,
-        local_window_size: int | None = None,
+        primary_num_kv_heads: int,
+        secondary_num_kv_heads: int,
+        primary_local_window_size: int | None = None,
+        secondary_local_window_size: int | None = None,
         d_ff: int | None = None,
         *,
         primary_attn: str = "gated_delta",
@@ -46,6 +48,7 @@ class HybdirdTransformerLM:
         use_denominator: bool = False,
         mode: str = "chunkwise",
         num_chunks: int = 4,
+        use_rope: bool = True,
         rope_theta: float = 10000.0,
         rope_max_seq_len: int | None = None,
         use_bias: bool = False,
@@ -59,16 +62,25 @@ class HybdirdTransformerLM:
         keys = jax.random.split(key, num_layers + 2)
         self.context_length = context_length
         rope_max_seq_len = context_length if rope_max_seq_len is None else rope_max_seq_len
-
-        rope = RoPE(theta=rope_theta, d_h=d_model // num_heads, max_seq_len=rope_max_seq_len)
+        rope = None
+        if use_rope:
+            rope = RoPE(theta=rope_theta, d_h=d_model // num_heads, max_seq_len=rope_max_seq_len)
         self.token_embeddings = Embedding(vocab_size, d_model, key=keys[0])
         self.blocks = tuple(
             get_attn_bloc(
                 attn_type=secondary_attn if (i + 1) % secondary_attn_every == 0 else primary_attn,
                 d_model=d_model,
                 num_heads=num_heads,
-                num_kv_heads=num_kv_heads,
-                local_window_size=local_window_size,
+                num_kv_heads=(
+                    secondary_num_kv_heads
+                    if (i + 1) % secondary_attn_every == 0
+                    else primary_num_kv_heads
+                ),
+                local_window_size=(
+                    secondary_local_window_size
+                    if (i + 1) % secondary_attn_every == 0
+                    else primary_local_window_size
+                ),
                 d_ff=d_ff,
                 rope=rope,
                 feature_map=feature_map,

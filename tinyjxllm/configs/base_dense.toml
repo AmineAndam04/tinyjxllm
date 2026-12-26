@@ -11,6 +11,7 @@ use_gqa = false
 num_kv_heads = 16
 local_window_fraction = 1.0
 d_ff = -1
+use_rope = true
 rope_theta = 10000
 use_bias = false
 act_fun = "silu"

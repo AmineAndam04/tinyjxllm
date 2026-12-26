@@ -30,6 +30,7 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             num_kv_heads=config.num_kv_heads if config.use_gqa else config.num_heads,
             local_window_size=None if window_size is None else window_size - 1,
             d_ff=None if config.d_ff < 0 else config.d_ff,
+            use_rope=config.use_rope,
             rope_theta=config.rope_theta,
             rope_max_seq_len=rope_max_seq_len,
             use_bias=config.use_bias,
@@ -52,6 +53,7 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             mode=config.mode,
             num_chunks=config.num_chunks,
             use_denominator=use_denominator,
+            use_rope=config.use_rope,
             rope_theta=config.rope_theta,
             rope_max_seq_len=rope_max_seq_len,
             use_bias=config.use_bias,
@@ -74,6 +76,7 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             sum_normalize=config.sum_normalize,
             mode=config.mode,
             num_chunks=config.num_chunks,
+            use_rope=config.use_rope,
             rope_theta=config.rope_theta,
             rope_max_seq_len=rope_max_seq_len,
             use_bias=config.use_bias,
@@ -96,6 +99,7 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             sum_normalize=config.sum_normalize,
             mode=config.mode,
             num_chunks=config.num_chunks,
+            use_rope=config.use_rope,
             rope_theta=config.rope_theta,
             rope_max_seq_len=rope_max_seq_len,
             use_bias=config.use_bias,
@@ -105,8 +109,14 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             key=jax.random.key(42) if key is None else key,
         )
     if config.model_type == "hybrid":
-        assert 0 < config.local_window_fraction <= 1
-        window_size = _get_local_window_size(config.context_length, config.local_window_fraction)
+        assert 0 < config.primary_local_window_fraction <= 1
+        assert 0 < config.secondary_local_window_fraction <= 1
+        primary_window_size = _get_local_window_size(
+            config.context_length, config.primary_local_window_fraction
+        )
+        secondary_window_size = _get_local_window_size(
+            config.context_length, config.secondary_local_window_fraction
+        )
         use_denominator = False if config.mode == "chunkwise" else config.use_denominator
         model = HybdirdTransformerLM(
             vocab_size=config.vocab_size,
@@ -114,8 +124,18 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             num_layers=config.num_layers,
             d_model=config.d_model,
             num_heads=config.num_heads,
-            num_kv_heads=config.num_kv_heads if config.use_gqa else config.num_heads,
-            local_window_size=None if window_size is None else window_size - 1,
+            primary_num_kv_heads=(
+                config.primary_num_kv_heads if config.primary_use_gqa else config.num_heads
+            ),
+            secondary_num_kv_heads=(
+                config.secondary_num_kv_heads if config.secondary_use_gqa else config.num_heads
+            ),
+            primary_local_window_size=(
+                None if primary_window_size is None else primary_window_size - 1
+            ),
+            secondary_local_window_size=(
+                None if secondary_window_size is None else secondary_window_size - 1
+            ),
             d_ff=None if config.d_ff < 0 else config.d_ff,
             primary_attn=config.primary_attn,
             secondary_attn=config.secondary_attn,
@@ -127,6 +147,7 @@ def model_from_config(config, key: None | PRNGKeyArray = None, rope_max_seq_len:
             use_denominator=use_denominator,
             mode=config.mode,
             num_chunks=config.num_chunks,
+            use_rope=config.use_rope,
             rope_theta=config.rope_theta,
             rope_max_seq_len=rope_max_seq_len,
             use_bias=config.use_bias,
