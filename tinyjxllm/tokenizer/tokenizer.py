@@ -22,10 +22,13 @@ class Tokenizer:
         files_path: str,
         special_tokens: None | list = None,
         cache_size: int = 1_000_000,
+        vocab_size: int | None = None,
     ):
+        # why vocab_size?
+        # I may train a 50k vocab bpe but later decide to use just 36k vocab, no need to re-train BPE
         assert cache_size >= 0
         # Load vocab, merges and special tokens
-        self.load(files_path)
+        self.load(files_path, vocab_size)
         vocab_size = max(self.vocab, default=-1) + 1
         # Update the special tokens only if it is unseen one
         if special_tokens:
@@ -78,13 +81,17 @@ class Tokenizer:
         text = text.decode("utf-8", errors="replace")
         return text
 
-    def load(self, files_path):
+    def load(self, files_path, vocab_size=None):
         with open(f"{files_path}/vocab.json", "r") as file:
             vocab = json.load(file)
+            if vocab_size is not None:
+                vocab = {key: item for key, item in vocab.items() if int(key) < vocab_size}
             self.vocab = {int(idx): bytes.fromhex(token) for idx, token in vocab.items()}
 
         with open(f"{files_path}/merges.json", "r") as file:
             merges = json.load(file)
+            if vocab_size is not None:
+                merges = [(a, b, new_id) for a, b, new_id in merges if new_id < vocab_size]
             self.merges = {(a, b): new_id for a, b, new_id in merges}
 
         with open(f"{files_path}/special_tokens.json", "r") as file:
