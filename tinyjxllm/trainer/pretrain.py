@@ -170,6 +170,7 @@ def train(args):  # noqa: PLR0912, PLR0915
     losses, grads, finites = [], [], []
     window_start = time.perf_counter()  # we tolerate the fact that we count compilation time at t=0
     elapsed_steps = 0
+    num_tokens_perstep = args.batch_size * args.context_length
     for t in range(1, args.num_iterations + 1):
         # Check and prepare for profiling
         if args.profile and args.profile_start == t:
@@ -210,27 +211,27 @@ def train(args):  # noqa: PLR0912, PLR0915
                     for i in range(len(losses)):
                         step = t - len(losses) + i + 1
                         if np.isfinite(losses[i]):
-                            logger.log("train/loss", losses[i], step)
+                            logger.log("train/loss", losses[i], step * num_tokens_perstep)
                         if np.isfinite(grads[i]):
-                            logger.log("train/grads", grads[i], step)
+                            logger.log("train/grads", grads[i], step * num_tokens_perstep)
 
                 valid_losses = losses[np.isfinite(losses)]
                 valid_grads = grads[np.isfinite(grads)]
                 if valid_losses.size > 0:
-                    logger.log("train/avg_loss", valid_losses.mean(), t)
+                    logger.log("train/avg_loss", valid_losses.mean(), t * num_tokens_perstep)
                 if valid_grads.size > 0:
-                    logger.log("train/avg_grads", valid_grads.mean(), t)
+                    logger.log("train/avg_grads", valid_grads.mean(), t * num_tokens_perstep)
                     if not args.log_perstep:
-                        logger.log("train/grads_max", valid_grads.max(), t)
+                        logger.log("train/grads_max", valid_grads.max(), t * num_tokens_perstep)
                 if args.precision == "fp16":
-                    logger.log("train/skipped_frac", 1.0 - finites.mean(), t)
+                    logger.log("train/skipped_frac", 1.0 - finites.mean(), t * num_tokens_perstep)
                 if args.use_lr_schedular:
-                    logger.log("train/lr", lr_schedular(t), t)
+                    logger.log("train/lr", lr_schedular(t), t * num_tokens_perstep)
 
                 # log tokens per second
                 period = time.perf_counter() - window_start
-                tok_per_s = (elapsed_steps * args.batch_size * args.context_length) / period
-                logger.log("perf/tokens_per_sec", tok_per_s, t)
+                tok_per_s = (elapsed_steps * num_tokens_perstep) / period
+                logger.log("perf/tokens_per_sec", tok_per_s, t * num_tokens_perstep)
                 losses, grads, finites = [], [], []
                 elapsed_steps = 0
                 window_start = time.perf_counter()
@@ -240,12 +241,12 @@ def train(args):  # noqa: PLR0912, PLR0915
                 jax.block_until_ready((model, optim_state))
             eval_start = time.perf_counter()
             val_loss = evaluate_step(model, valid_data)
-            logger.log("val/loss", float(val_loss), t)
+            logger.log("val/loss", float(val_loss), t * num_tokens_perstep)
             if args.eval_tasks:
                 results = evaluate_tasks(model, datasets, args)
                 for task in args.eval_tasks:
                     for metric, val in results[task].items():
-                        logger.log(f"val/{task}_{metric}", float(val), t)
+                        logger.log(f"val/{task}_{metric}", float(val), t * num_tokens_perstep)
 
             eval_end = time.perf_counter()
             window_start += eval_end - eval_start
@@ -263,13 +264,16 @@ def train(args):  # noqa: PLR0912, PLR0915
             jax.profiler.stop_trace()
             tracing = False
     # Final eval and checkpointing
-    val_loss = evaluate_step(model, valid_data)
-    logger.log("val/loss", val_loss, args.num_iterations + 1)
-    if args.eval_tasks:
-        results = evaluate_tasks(model, datasets, args)
-        for task in args.eval_tasks:
-            for metric, val in results[task].items():
-                logger.log(f"val/{task}_{metric}", float(val), args.num_iterations + 1)
+    if args.num_iterations % args.eval_every != 0:
+        val_loss = evaluate_step(model, valid_data)
+        logger.log("val/loss", val_loss, args.num_iterations * num_tokens_perstep)
+        if args.eval_tasks:
+            results = evaluate_tasks(model, datasets, args)
+            for task in args.eval_tasks:
+                for metric, val in results[task].items():
+                    logger.log(
+                        f"val/{task}_{metric}", float(val), args.num_iterations * num_tokens_perstep
+                    )
     save_checkpoint(
         path=logger.log_dir,
         model=model,
