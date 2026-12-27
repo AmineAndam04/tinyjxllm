@@ -39,7 +39,7 @@ def gated_delta_linear_attention_sequential(
 
     def linear_attn_step(carry, x):
         qt, kt, vt, bt, at = x
-        kv_accum = at[..., None] * carry
+        kv_accum = at[..., None].astype(input_dtype) * carry
         delta = bt * (
             vt
             - jnp.einsum(
@@ -356,7 +356,7 @@ class GatedDeltaLinearAttention:
             query = self.rope(query, token_positions)
             key = self.rope(key, token_positions)
 
-        with jax.named_scope("attention"):
+        with jax.named_scope("gated_delta_attention"):
             if kv_cache is not None:
                 if prefill:
                     out, kv_cache = self.linear_attn_prefill(

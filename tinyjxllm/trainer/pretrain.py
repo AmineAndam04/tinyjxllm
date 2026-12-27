@@ -156,7 +156,7 @@ def train(args):  # noqa: PLR0912, PLR0915
         valid_data = jnp.array(np.load(args.valid_path)).astype(jnp.int32)
         evaluate_step = evaluate_step_full
     if args.eval_tasks:
-        datasets = prepare_tasks(Tokenizer(args.tokenizer_path), args)
+        datasets = prepare_tasks(Tokenizer(args.tokenizer_path, vocab_size=args.vocab_size), args)
     tracing = False
     if args.profile:
         profile_end = args.profile_start + args.profile_iterations - 1

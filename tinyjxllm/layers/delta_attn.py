@@ -271,7 +271,7 @@ class DeltaLinearAttention:
             query = self.rope(query, token_positions)
             key = self.rope(key, token_positions)
 
-        with jax.named_scope("attention"):
+        with jax.named_scope("delta_attention"):
             if kv_cache is not None:
                 if prefill:
                     out, kv_cache = self.linear_attn_prefill(

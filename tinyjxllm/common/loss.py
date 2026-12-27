@@ -34,7 +34,12 @@ def compute_strided_perplexity(model, x, mask, context_length, stride=1):
     while end_idx < seq_length - 1:
         end_idx = min(start_idx + context_length, seq_length - 1)
         X = x[:, start_idx:end_idx]
-        logits = model(X)
+        # I added this to be able to safely use chunckwise functions
+        window_length = X.shape[-1]
+        if window_length < context_length:
+            X = jnp.pad(X, ((0, 0), (0, context_length - window_length)))
+
+        logits = model(X)[:, :window_length, :]
         y = x[:, prev_end_idx + 1 : end_idx + 1]
         logits = logits[:, prev_end_idx - start_idx :]
         step_loss = cross_entropy_loss(logits, y, reduction="none")
@@ -56,7 +61,7 @@ def compute_accuracy(model, x, mask, label, batch_size, num_choices):
     def prob_step(carry, x_mask):
         X, mask_X = x_mask
 
-        logits = model(X[:, :-1])
+        logits = model(X)[:, :-1, :]
         log_probs = -cross_entropy_loss(logits, X[:, 1:], reduction="none")
 
         log_probs = jnp.where(mask_X[:, :-1], log_probs, 0.0)
@@ -94,7 +99,7 @@ def compute_last_accuracy_ppl(model, x, mask, batch_size):
 
     def prob_step(carry, x_mask):
         X, mask_X = x_mask
-        logits = model(X[:, :-1])
+        logits = model(X)[:, :-1, :]
         log_probs = -cross_entropy_loss(logits, X[:, 1:], reduction="none")
         log_probs = jnp.where(mask_X[:, :-1], log_probs, 0.0)
         scores = log_probs.sum(axis=-1)

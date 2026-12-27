@@ -27,6 +27,7 @@ class RMSNorm:
         return x.astype(x_dtype)
 
 
+@jax.named_call
 def l2_normalize(x, eps):
     x_dtype = x.dtype
     x = x.astype(jnp.float32)

@@ -8,9 +8,9 @@ from trainer import chunk_file
 
 
 # We want to have one instance of tokenizer in each process (pros: shared cache )
-def init_worker(tokenizer_path: str):
+def init_worker(tokenizer_path: str, vocab_size: int | None):
     global _tokenizer  # noqa: PLW0603
-    _tokenizer = Tokenizer(files_path=tokenizer_path)
+    _tokenizer = Tokenizer(files_path=tokenizer_path, vocab_size=vocab_size)
 
 
 def process_job(file_path: str, start: int, end: int, idx):
@@ -33,6 +33,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--save-path", type=str, default="tokenizer")
     parser.add_argument("--num-chunks", type=int, default=64)
+    parser.add_argument("--vocab_size", type=int, default=-1)
     parser.add_argument("--search-size", type=int, default=4096)
     parser.add_argument("--num-processes", type=int, default=4)
     parser.add_argument("--verbose", action="store_true")
@@ -44,8 +45,11 @@ if __name__ == "__main__":
     )
     chunk_args = [(*chunk_arg, idx) for idx, chunk_arg in enumerate(chunk_args)]
     # Encode
+    vocab_size = args.vocab_size if args.vocab_size > 0 else None
     with Pool(
-        processes=args.num_processes, initializer=init_worker, initargs=(args.tokenizer_path,)
+        processes=args.num_processes,
+        initializer=init_worker,
+        initargs=(args.tokenizer_path, vocab_size),
     ) as pool:
         tokenized = pool.starmap(process_job, chunk_args)
     # Save

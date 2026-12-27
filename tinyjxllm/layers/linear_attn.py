@@ -64,12 +64,12 @@ def linear_attention_sequential(
         if use_denominator:
             denominator = eps + jnp.einsum(
                 "... a, ... a -> ...",
-                qt.astype,
+                qt,
                 k_accum,
                 precision=precision,
                 preferred_element_type=jnp.float32,
             )
-            ot = ot / (denominator + eps)[..., None]
+            ot = ot / denominator[..., None]
         return (kv_accum, k_accum), ot.astype(input_dtype)
 
     hidden_state, out = jax.lax.scan(linear_attn_step, hidden_state, xs)
@@ -322,7 +322,7 @@ class LinearAttention:
             query = self.rope(query, token_positions)
             key = self.rope(key, token_positions)
 
-        with jax.named_scope("attention"):
+        with jax.named_scope("linear_attention"):
             if kv_cache is not None:
                 if prefill:
                     out, kv_cache = self.linear_attn_prefill(

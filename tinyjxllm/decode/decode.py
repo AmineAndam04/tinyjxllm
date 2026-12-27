@@ -128,7 +128,7 @@ if __name__ == "__main__":
     # Load eval data
     prompts = load_list_of_text(args.prompt_path)
     # Load tokenizer
-    tokenizer = Tokenizer(files_path=args.tokenizer_path)
+    tokenizer = Tokenizer(files_path=args.tokenizer_path, vocab_size=model_config.vocab_size)
     decode_start = time.perf_counter()
     outputs = decode(
         model,
