@@ -310,7 +310,12 @@ if __name__ == "__main__":
     # Eval
     parser.add_argument("--eval_every", type=int, default=100)
     parser.add_argument("--lazy_load", action="store_true")
-    parser.add_argument("--eval_tasks", nargs="+", type=str, default=["arc_easy", "lambada"])
+    parser.add_argument(
+        "--eval_tasks",
+        nargs="+",
+        type=str,
+        default=["wikitext", "arc_easy", "hellaswag", "piqa", "winogrande", "lambada"],
+    )
     parser.add_argument("--tokenizer_path", type=str, default="tinyjxllm/tokenizer/tinystories")
     parser.add_argument("--stride", type=int, default=256)
     # SAVE
