@@ -25,7 +25,7 @@ def perplexity(logits: Array, targets: Array) -> Array:
     return jnp.exp(cross_entropy_loss(logits, targets))
 
 
-def compute_strided_perplexity(model, x, mask, context_length, stride=1):
+def compute_strided_perplexity(model, x, mask, context_length, batch_size, stride=1):
     seq_length = x.shape[-1]
     loss = 0
     start_idx = 0
@@ -33,21 +33,22 @@ def compute_strided_perplexity(model, x, mask, context_length, stride=1):
     prev_end_idx = 0
     while end_idx < seq_length - 1:
         end_idx = min(start_idx + context_length, seq_length - 1)
-        X = x[:, start_idx:end_idx]
-        # I added this to be able to safely use chunckwise functions
-        window_length = X.shape[-1]
-        if window_length < context_length:
-            X = jnp.pad(X, ((0, 0), (0, context_length - window_length)))
+        for i in range(0, x.shape[0], batch_size):
+            X = x[i : i + batch_size, start_idx:end_idx]
+            window_length = X.shape[-1]
+            if window_length < context_length:
+                X = jnp.pad(X, ((0, 0), (0, context_length - window_length)))
 
-        logits = model(X)[:, :window_length, :]
-        y = x[:, prev_end_idx + 1 : end_idx + 1]
-        logits = logits[:, prev_end_idx - start_idx :]
-        step_loss = cross_entropy_loss(logits, y, reduction="none")
-        step_loss = jnp.where(mask[:, prev_end_idx + 1 : end_idx + 1], step_loss, 0.0).sum()
+            logits = model(X)[:, prev_end_idx - start_idx : window_length, :]
+            y = x[i : i + batch_size, prev_end_idx + 1 : end_idx + 1]
+            target_mask = mask[i : i + batch_size, prev_end_idx + 1 : end_idx + 1]
+            step_loss = cross_entropy_loss(logits, y, reduction="none")
+            loss += jnp.where(target_mask, step_loss, 0.0).sum()
+
         start_idx += stride
         prev_end_idx = end_idx
-        loss += step_loss
-    return {"ppl": jnp.exp(loss / (mask.sum() - x.shape[0]))}
+
+    return {"ppl": jnp.exp(loss / mask[:, 1:].sum())}
 
 
 def compute_accuracy(model, x, mask, label, batch_size, num_choices):

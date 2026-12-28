@@ -2,9 +2,8 @@
 # Model
 model_type = "hybrid"
 attn_type = "hybrid"
-num_layers = 10
 primary_attn = "mha"
-primary_use_gqa = true
+primary_use_gqa = false
 primary_num_kv_heads = 4
 primary_local_window_fraction = 1.0
 secondary_attn = "mha"
@@ -12,16 +11,17 @@ secondary_use_gqa = false
 secondary_num_kv_heads = 16
 secondary_local_window_fraction = 1.0
 secondary_attn_every = 5
-vocab_size = 10000
-context_length = 256
-d_model = 512
-num_heads = 16
+vocab_size = 32000
+context_length = 2048
+num_layers = 10
+d_model = 768
+num_heads = 12
 d_ff = -1
-use_rope = true
+use_rope = false
 rope_theta = 10000
 use_bias = false
 act_fun = "silu"
-tie_embeddings = false
+tie_embeddings = true
 eps = 1e-6
 
 # Training
@@ -32,7 +32,7 @@ beta_2 = 0.95
 decay = 0.01
 optim_eps = 1e-6
 use_lr_schedular = false
-clip_grads = false
+clip_grads = -1
 lr_max = 1e-3
 lr_min = 1e-4
 t_warmup = 10
@@ -46,7 +46,7 @@ batch_size = 32
 # Linear attention
 kernel_size = 4
 feature_map = "elu"
-qk_normalize = false
+qk_normalize = true
 sum_normalize = false
 mode = "chunkwise"
 num_chunks = 4

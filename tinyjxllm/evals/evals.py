@@ -18,7 +18,9 @@ from tinyjxllm.evals.tasks import (
 def eval_full_pp(model, data, args):
     x = data["tokens"]
     mask = data["mask"]
-    return compute_strided_perplexity(model, x, mask, args.context_length, args.stride)
+    return compute_strided_perplexity(
+        model, x, mask, args.context_length, args.batch_size, args.stride
+    )
 
 
 def eval_multi_choices(model, data, args, num_choices):

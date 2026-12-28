@@ -2,17 +2,17 @@
 # Model
 model_type = "linear_dense"
 attn_type = "linear"
-vocab_size = 10000
-context_length = 256
-num_layers = 4
-d_model = 512
-num_heads = 16
+vocab_size = 32000
+context_length = 2048
+num_layers = 10
+d_model = 768
+num_heads = 12
 d_ff = -1
 use_rope = true
 rope_theta = 10000
 use_bias = false
 act_fun = "silu"
-tie_embeddings = false
+tie_embeddings = true
 eps = 1e-6
 
 # Training
@@ -23,7 +23,7 @@ beta_2 = 0.95
 decay = 0.01
 optim_eps = 1e-6
 use_lr_schedular = false
-clip_grads = false
+clip_grads = -1
 lr_max = 1e-3
 lr_min = 1e-4
 t_warmup = 10
@@ -36,7 +36,7 @@ batch_size = 32
 
 # Linear attention
 feature_map = "elu"
-qk_normalize = false
+qk_normalize = true
 mode = "parallel"
 use_denominator = false
 num_chunks = 4

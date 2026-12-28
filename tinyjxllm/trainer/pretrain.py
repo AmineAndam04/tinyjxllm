@@ -5,11 +5,11 @@ import os  # noqa: I001
 
 # For performance
 # I took 0.9 from https://github.com/NVIDIA/JAX-Toolbox/blob/main/docs/GPU_performance.md#flags-to-manage-memory-used-in-jaxxla
-os.environ["XLA_CLIENT_MEM_FRACTION"] = "0.9"
+os.environ["XLA_CLIENT_MEM_FRACTION"] = "0.98"
 # From https://docs.jax.dev/en/latest/gpu_performance_tips.html
-os.environ["XLA_FLAGS"] = (
-    "--xla_gpu_triton_gemm_any=True " "--xla_gpu_enable_latency_hiding_scheduler=true "
-)
+# os.environ["XLA_FLAGS"] = (
+#     "--xla_gpu_triton_gemm_any=True " "--xla_gpu_enable_latency_hiding_scheduler=true "
+# )
 import argparse
 import time
 import tomllib
@@ -201,7 +201,7 @@ def train(args):  # noqa: PLR0912, PLR0915
             finites.append(finite)
             elapsed_steps += 1
         # Logging
-        if t % args.log_every == 0 or t == args.num_iterations:
+        if t % args.log_every == 0 or t == args.num_iterations or t % args.eval_every == 0:
             with jax.profiler.TraceAnnotation("log_device"):
                 losses = np.asarray(jax.device_get(losses))
                 grads = np.asarray(jax.device_get(grads))
@@ -243,7 +243,8 @@ def train(args):  # noqa: PLR0912, PLR0915
             val_loss = evaluate_step(model, valid_data)
             logger.log("val/loss", float(val_loss), t * num_tokens_perstep)
             if args.eval_tasks:
-                results = evaluate_tasks(model, datasets, args)
+                model_mpt = cast_tree_to_type(model, dtype=train_dtype)
+                results = evaluate_tasks(model_mpt, datasets, args)
                 for task in args.eval_tasks:
                     for metric, val in results[task].items():
                         logger.log(f"val/{task}_{metric}", float(val), t * num_tokens_perstep)
@@ -268,7 +269,8 @@ def train(args):  # noqa: PLR0912, PLR0915
         val_loss = evaluate_step(model, valid_data)
         logger.log("val/loss", val_loss, args.num_iterations * num_tokens_perstep)
         if args.eval_tasks:
-            results = evaluate_tasks(model, datasets, args)
+            model_mpt = cast_tree_to_type(model, dtype=train_dtype)
+            results = evaluate_tasks(model_mpt, datasets, args)
             for task in args.eval_tasks:
                 for metric, val in results[task].items():
                     logger.log(
@@ -290,8 +292,8 @@ if __name__ == "__main__":
     print(jax.devices(), jax.default_backend())
     parser = argparse.ArgumentParser(description="Train a Transformer LM")
     # Data and seed
-    parser.add_argument("--train_path", type=str, default="data/TinyStoriesV2-GPT4-train.npy")
-    parser.add_argument("--valid_path", type=str, default="data/TinyStoriesV2-GPT4-valid.npy")
+    parser.add_argument("--train_path", type=str, default="data/owt_train.npy")
+    parser.add_argument("--valid_path", type=str, default="data/owt_valid.npy")
     parser.add_argument("overrides", nargs="*", metavar="KEY=VALUE")
     parser.add_argument("--seed", type=int, default=42)
     # Model config
@@ -301,7 +303,7 @@ if __name__ == "__main__":
     parser.add_argument("--scale", type=float, default=1024)
 
     # Logger
-    parser.add_argument("--logger", choices=["tensorboard", "wandb"], default="tensorboard")
+    parser.add_argument("--logger", choices=["tensorboard", "wandb"], default="wandb")
     parser.add_argument("--wandb_project", type=str, default="JAX-LLMs")
     parser.add_argument("--wandb_entity", type=str, default="andamamine-cleanmarl")
     parser.add_argument("--run_name", type=str, default="LM-Transformer")
@@ -316,7 +318,7 @@ if __name__ == "__main__":
         type=str,
         default=["wikitext", "arc_easy", "hellaswag", "piqa", "winogrande", "lambada"],
     )
-    parser.add_argument("--tokenizer_path", type=str, default="tinyjxllm/tokenizer/tinystories")
+    parser.add_argument("--tokenizer_path", type=str, default="tinyjxllm/tokenizer/owt")
     parser.add_argument("--stride", type=int, default=256)
     # SAVE
     parser.add_argument("--save_path", type=str, default="runs")

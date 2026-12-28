@@ -2,20 +2,20 @@
 # Model
 model_type = "base_dense"
 attn_type = "mha"
-vocab_size = 10000
-context_length = 256
-num_layers = 4
-d_model = 512
-num_heads = 16
+vocab_size = 32000
+context_length = 2048
+num_layers = 10
+d_model = 768
+num_heads = 12
 use_gqa = false
-num_kv_heads = 16
+num_kv_heads = 12
 local_window_fraction = 1.0
 d_ff = -1
 use_rope = true
 rope_theta = 10000
 use_bias = false
 act_fun = "silu"
-tie_embeddings = false
+tie_embeddings = true
 eps = 1e-6
 
 # Training
@@ -26,7 +26,7 @@ beta_2 = 0.95
 decay = 0.01
 optim_eps = 1e-6
 use_lr_schedular = false
-clip_grads = false
+clip_grads = -1
 lr_max = 1e-3
 lr_min = 1e-4
 t_warmup = 10
